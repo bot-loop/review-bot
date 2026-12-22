@@ -32,20 +32,26 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
+| `.github/workflows/weekly.yml` | 주간 개선 PR 워크플로 | 있음. 기록이 없어 지금은 `no_records` |
 | `.github/workflows/review.yml` | 재사용 리뷰 워크플로(test·analyze·publish job 분리) | 있음. 연결한 모델 제공자가 없어 analyze job은 실패 |
-| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `gate`, `score` | 있음 |
+| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `gate`, `score`, `collect`, `sample`, `labels`, `report`, `propose`, `eval`, `quiz generate`, `quiz score` | 있음 |
 | `finding/` | 지적 형식과 검사 | 있음 |
 | `model/` | 모델 호출 인터페이스, 실행 기록 형식, 테스트용 가짜. 제공자 어댑터는 계획 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span`·`record.Run` 생성과 파일 기록 | 있음 |
 | `verify/` | 검증 주장을 네 등급으로 판정 | 있음 |
-| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도, 표시 대상, 재리뷰 상한 설정 | 있음 |
+| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도, 후속 변경의 수정 신호, 라벨 표본 설정, 개선안 문턱, 이해 확인 문제의 문항 수와 호출 한도, 표시 대상, 재리뷰 상한 | 있음 |
 | `policy/` | 규칙 파일 읽기, 심각도·표현·중복 판정 | 있음 |
-| `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | `finder.md`, `verifier.md` 있음 |
-| `score/` | 반영·Outdated 계산. 놓침은 계획 | 있음 |
-| `goldset/` | 정답 PR 세트 | 계획 |
+| `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | `finder.md`, `verifier.md`, `quiz.md` 있음 |
+| `score/` | 반영·Outdated 계산, 머지 뒤 14일 되돌림·후속 수정 후보 | 있음 |
+| `weekly/` | ISO 주, 주간 기록 형식, 라벨 파일 검사, 라벨링 표본, 주간 보고 집계, 개선안 판정, 거절 기록 | 있음 |
+| `records/` | 주간 기록(`<주>.json`) | 폴더만 있음. `collect`가 만든다. 아직 기록 파일 없음 |
+| `labels/` | 사람이 단 지적 판정 라벨(`<주>.yaml`) | 있음. 아직 라벨 파일 없음 |
+| `eval/` | 정답 사례 읽기, 지적 대조, 짝 비교 | 있음 |
+| `quiz/` | 이해 확인 문제의 문항 검사, 댓글 본문, 답 채점 | 있음. 게시와 워크플로 연결은 없음 |
+| `goldset/` | 정답 PR 세트 | 형식 설명만 있음. 사례는 사람이 확정해 추가(#14) |
 | `examples/caller.yml` | 호출 저장소용 진입 워크플로 예시 | 있음 |
-| `scripts/` | publish job의 PR 읽기, 워크플로 검사 | 있음 |
-| `docs/` | 설계 메모, 측정 결과 | `design/` 있음 |
+| `scripts/` | publish job의 PR 읽기, 주간 기록용 PR 읽기, 개선 PR 열기, 워크플로 검사 | 있음 |
+| `docs/` | 설계 메모, 측정 결과 | `design/`, `reports/`(순서와 지표 설명만. 아직 보고 없음), `proposals/`(채택·거절 순서와 거절 기록), `eval/`(회귀 결과를 올리는 방법. 아직 결과 없음) |
 
 ## 권한 경계
 
@@ -165,6 +171,7 @@ publish job의 `reviewbot plan --rules <폴더>`가 `rules/`를 읽어 적용한
 | 파일 | 값 |
 |---|---|
 | `rules/severity.yaml` | 경로 glob별 `max`·`min`. 위에서부터 처음 맞는 규칙 하나만 적용. `**`는 경로 조각 0개 이상 |
+| `rules/measure.yaml` | `followup.fix_titles`, `followup.fix_labels`. `score followup`이 읽는다. `sample.seed`·`percent`·`min_per_rule`은 `sample`이 읽는다(측정 전 임시값 1, 30, 5). 규칙 판 계산에 넣지 않는다 |
 | `rules/review.yaml` | `question.confidence_below`. 확신이 이 값 미만이면 질문형(측정 전 임시값 0.7). `duplicate.similarity_at_least`. 본문 유사도가 이 값 이상이면 중복 후보(임시값 0.6). `finder`, `verifier`는 모델 호출 한도. `publish.audience`는 표시 대상(`author`·`everyone`), `rerun.max_runs_per_pr`은 재리뷰 상한(임시값 5) |
 
 - 상한·하한을 적용한 값은 `severity`, 모델 원값은 `severity_raw`로 `result.json`에 함께 남는다
@@ -332,6 +339,119 @@ reviewbot score outdated --ref origin/main <위와 같은 인자>
 - 다른 파일로 옮긴 코드, 일부만 옮긴 범위는 바뀐 것으로 센다
 - `--ref`는 머지 7일 뒤까지 fetch한 상태여야 한다. 명령은 이를 확인하지 못한다
 
+### 머지 뒤 14일 되돌림·후속 수정
+
+`reviewbot score followup`은 PR이 넣은 줄을 머지 커밋부터 따라가며 14일 안의 되돌림·후속 수정을 놓침 후보(`revert_or_fix_within_14d`)로 남긴다. `value`는 후보이고 확정은 사람 라벨이 한다. 계약은 [docs/design/v0.2.md](docs/design/v0.2.md)의 #11 절이다.
+
+```sh
+gh api --paginate --slurp "repos/<owner>/<name>/pulls?state=closed&base=<브랜치>&sort=updated&direction=desc&per_page=100" > pulls.json
+
+# 머지 14일 뒤
+reviewbot score followup --repository <owner/name> --pr <번호> --merge-sha <커밋> --ref origin/main \
+  --rules rules --pulls pulls.json [--before <커밋>] [--findings <validate 결과> --review-sha <커밋>] \
+  [--repo <clone 경로>] [--out <파일>]
+```
+
+| `kind` | 조건 | `value`를 `true`로 만듦 |
+|---|---|---|
+| `revert` | 이 PR을 되돌린다는 표시(`reverts commit <이 PR의 커밋>`, `Reverts <owner/name>#<번호>`, `Revert "<제목>"`)가 있고 PR이 바꾼 파일을 바꿈 | 예 |
+| `fix` | PR이 넣은 줄을 바꿨고 PR 제목(없으면 커밋 제목)이나 라벨에 수정 신호가 있음 | 예 |
+| `same_lines` | PR이 넣은 줄을 바꿨고 수정 신호가 없음 | 아니요 |
+
+- `--pulls`: 커밋 메시지를 비우고 squash하는 저장소는 `Reverts`가 PR 본문에만 남아 필요하다
+- `--before`: rebase 머지한 PR은 머지 직전 커밋을 준다. 기본값은 머지 커밋의 첫째 부모
+- 후보의 `lines`는 머지 커밋 기준이다. `covered_by`는 그 줄에 단 봇 지적 id이고 지적 입력이 없으면 `null`이다. 머지 커밋으로 자리를 옮길 수 없는 지적은 빠진다
+- 판정 불가: `no_added_lines`(넣은 줄이 없음), `untracked`(파일 삭제, 줄 옮김, 바이너리·링크 전환으로 끝까지 따라가지 못한 줄이 있고 `true` 후보가 없음). 놓친 줄은 `lost`에 남는다
+- 종료 코드: 0 채점 끝, 1 입력 해석 불가·14일 창이 안 끝남·머지 커밋이 `--ref`의 first-parent 이력에 없음·`--before`가 조상이 아님·git 실패, 2 사용법·파일 입출력(`measure.yaml` 없음 포함)
+- 한계: 다른 파일에서 고친 수정, 줄을 바꾸지 않은 회피 수정은 찾지 못한다
+
+## 라벨
+
+정밀도는 사람이 표본에 단 라벨로 계산한다. 형식과 라벨 값은 [labels/README.md](labels/README.md), 계약은 [docs/design/v0.2.md](docs/design/v0.2.md)의 #12 절이다.
+
+```sh
+reviewbot sample --week <주> --records records --rules rules --out labels/<주>.yaml
+reviewbot labels --labels labels --records records [--changed-by <GitHub 계정 종류>]
+```
+
+- `sample`: 분류(`category`)마다 `min(전체, max(min_per_rule, 올림(전체 × percent / 100)))`건을 시드 해시 순으로 고른다. 놓침 후보는 `revert`, `fix`를 전부 넣는다. `--out`이 이미 있으면 덮어쓰지 않는다
+- `labels`: 폴더의 모든 라벨 파일을 그 주의 기록과 대조하고 `라벨 파일 N개, 라벨 M건, 라벨 전 K건`을 쓴다. `M`은 라벨을 단 항목, `K`는 `label: null` 항목이다
+- 기록에 없는 PR·지적 id, 대상에 쓸 수 없는 라벨, 같은 지적의 라벨 둘, 봇 계정의 `by`, `<주>.yaml`·`README.md`가 아닌 파일 이름은 실패한다
+- `--changed-by`: 라벨 폴더를 바꾼 PR 작성자의 `user.type`. `User`나 빈 값이 아니면 실패한다. CI가 채운다
+- 종료 코드: 0 완료, 1 검사 실패(그 주의 기록 파일 없음, 이미 있는 `--out` 포함), 2 사용법·파일 입출력(라벨·기록 폴더 없음, `sample`의 기록 파일 없음 포함)
+
+## 주간 보고
+
+merge한 PR의 지적과 채점을 주 단위 기록으로 모으고 보고를 만든다. 순서와 지표의 뜻은 [docs/reports/README.md](docs/reports/README.md), 계약은 [docs/design/v0.2.md](docs/design/v0.2.md)의 #17 절이다.
+
+```sh
+bash scripts/fetch-week.sh <owner/repo> <base 브랜치> <시작일> <끝일(제외)> <출력 폴더>
+reviewbot collect --week <주> --repository <owner/name> --repo <clone> --ref <머지한 브랜치> \
+  --in <출력 폴더> --rules rules --out records/<주>.json
+reviewbot report --week <주> --records records --labels labels --out docs/reports/<주>.md
+```
+
+- `collect`: 네트워크를 쓰지 않고 받은 파일과 로컬 git만 읽는다. `--out`이 있으면 다른 저장소의 PR과 기존 지적을 남긴다. 7일·14일 창이 안 끝난 채점은 `null`이다
+- `report`: 반영과 확정된 놓침을 심각도별로 같은 표에 둔다. 라벨 파일이 없어도 만든다. 같은 입력이면 같은 바이트다
+- 종료 코드: 0 완료, 1 입력 해석 불가·끝나지 않은 주·채점 실패, 2 사용법·파일 입출력(`collect`의 입력 파일 없음, `report`의 기록 파일 없음 포함)
+
+## 개선 PR
+
+`weekly` 워크플로가 월요일마다 두 주(14일)의 기록과 라벨로 분류별 값을 계산하고, 문턱에 미달한 분류가 있으면 `docs/proposals/<주>.md` 하나를 더하는 PR을 연다. 계약은 [v0.2.md](docs/design/v0.2.md)의 #15 절이다.
+
+```sh
+reviewbot propose --week <주> --records records --labels labels \
+  --rejected docs/proposals/rejected.yaml --eval docs/eval --rules rules --out <새 폴더>
+```
+
+| 값 | 문턱(`rules/measure.yaml`) | 최소 분모 | 제안 |
+|---|---|---|---|
+| 정밀도 | 65% 미만 | 라벨 10 | 비활성화 |
+| 줄 변경률(머지 전 반영이나 7일 Outdated) | 25% 미만 | 판정 20 | 비활성화 |
+| 등급 과대율 | 30% 이상 | 라벨 10 | 심각도 상한 |
+
+- 제안만 한다. `rules/`는 바꾸지 않는다
+- 거절한 안은 [docs/proposals/rejected.yaml](docs/proposals/rejected.yaml)에 남기면 다시 올리지 않는다. 순서는 [docs/proposals/README.md](docs/proposals/README.md)
+- 회귀 결과는 [docs/eval/](docs/eval/README.md)의 가장 최근 파일을 PR 본문에 붙인다
+- 열린 개선 PR이 있으면 새로 열지 않는다
+- 저장소 설정 「Allow GitHub Actions to create and approve pull requests」가 필요하다. 지금은 꺼져 있다
+- 종료 코드: 0 완료(제안 없음 포함), 1 입력 형식 오류·창이 안 끝난 주, 2 사용법·파일 입출력(거절 파일 없음 포함)
+
+## 평가
+
+모델·프롬프트 교체 전후를 정답 PR 세트에서 짝지어 비교한다. 사례와 설정 파일 형식은 [goldset/README.md](goldset/README.md), 계약은 [v0.2.md](docs/design/v0.2.md)의 #13 절이다.
+
+```sh
+reviewbot eval --goldset goldset --config a.yaml --config b.yaml --runs 2 --out <새 폴더>
+```
+
+- 사례 × 회차 × 설정(A, B 순)마다 지적 모델을 한 번 부른다. 입력은 `analyze`와 같은 함수로 만들고 저장소 규칙 구간은 비운다
+- 검사기를 통과한 지적만 기대 지적과 대조한다. 경로가 같고 줄이 겹치는 짝을 겹침 비율 순으로 하나씩 정한다
+- `eval.json`, `eval.md`, `runs.jsonl`(모델 호출마다 `record.Run` 한 줄)을 만든다. 평균 하나로 합치지 않고 모델이 쓴 본문은 넣지 않는다
+- 비교 값은 `b_better`, `a_better`, `overlap`, `undecidable`이다. 실패한 회차의 개수는 `null`이다
+- `bot.data_scope`는 `internal`로 남긴다. 고객 데이터를 정답 사례로 만들지 않는다
+- `bot.version`은 빌드의 커밋이고 빌드 정보에 없으면 `unknown`이다
+
+## 이해 확인 문제
+
+PR 작성자가 자기 변경을 이해했는지 보는 디버깅형 객관식 문제다. 머지와 관계없고 상태 체크를 만들지 않는다. 계약은 [v0.2.md](docs/design/v0.2.md)의 #16 절이다.
+
+```sh
+MODEL_API_KEY=<키> reviewbot quiz generate --context <폴더> --repo-dir <폴더> --provider <이름> --model <이름> \
+  --rules rules --prompt prompts/quiz.md --out <새 폴더> --run-out <run.json>
+
+gh api repos/<owner>/<name>/pulls/<번호> > pull.json
+gh api --paginate --slurp "repos/<owner>/<name>/issues/<번호>/comments?per_page=100" > comments.json
+reviewbot quiz score --quiz <quiz.json> --pull pull.json --comments comments.json [--out <파일>]
+```
+
+- `generate`: 모델에는 diff만 준다. 근거 줄이 head 커밋의 파일과 글자가 다르거나 diff 밖 파일이면 그 문항을 버린다. 최대 5문항(`rules/quiz.yaml`)
+- 결과는 `quiz.json`(버린 이유별 개수 포함)과, 남은 문항이 있을 때 댓글 본문 `quiz.md`다. 정답과 근거 줄은 `<details>` 안에만 있다
+- `quiz.json`은 정답을 담는다. artifact로 올리면 읽기 권한자가 볼 수 있다
+- `score`: `github-actions[bot]`이 단 퀴즈 댓글 뒤에 PR 작성자가 처음 쓴 `/quiz 1C 2A` 댓글만 `quiz_attempted`, `quiz_correct`로 채점한다. 고친 답은 정답으로 세지 않는다
+- `<details>`를 펼쳤는지는 GitHub에서 잴 수 없다. 답을 보기 전에 풀었는지 알 수 없어 정답률은 상한값으로 읽는다
+- 종료 코드: `generate`는 0 완료, 1 입력 해석 불가·모델 실패, 2 사용법·파일 입출력(`quiz.yaml` 없음, 이미 있는 `--out` 포함). `score`는 0 완료(틀린 답 포함), 1 입력 해석 불가, 2 사용법·파일 입출력
+
 ## 검증
 
 ```sh
@@ -367,8 +487,33 @@ bash scripts/lint-workflows.sh
 - 못 함: 리뷰 게시 API가 `review.json`을 받는지. 쓰기 요청을 보내지 않음
 - 못 함: 실제 PR의 리뷰 댓글과 squash 머지에 `score` 실행
 - 못 함: 머지 7일 뒤 예약 실행, 결과의 온톨로지 반영
+- 확인: `weekly`·`sample`·`labels`의 단위 테스트(지어낸 기록·라벨). 표본 id는 구현과 따로 계산한 값과 비교. CI의 라벨 검사 단계는 PR 실행으로 확인
+- 못 함: 봇 지적이 든 실제 기록으로 `sample`·`labels` 실행
+- 확인: `report`·`collect`의 단위 테스트(지어낸 기록, 고정 git 저장소, 가짜 `gh`), 안전장치를 하나씩 빼면 해당 테스트가 실패함
+- 확인: 이 저장소의 병합 PR에 `fetch-week.sh`, `collect`, `report` 실행(봇 지적 0건)
+- 못 함: 실제 1주 보고. 봇이 실제 PR을 리뷰한 주가 아직 없음(#4, #9). 실제 artifact의 내려받기와 `result.json` 읽기도 같은 이유로 확인하지 못함
+- 못 함: 커밋이 둘 이상인 PR을 rebase로 머지한 경우. `collect`는 마지막 커밋이 넣은 줄만 따라간다(`score followup --before`로 따로 확인)
+- 못 막음: 사람 계정을 쓰는 에이전트가 단 라벨. `by`와 PR 작성자 종류로는 구분하지 못한다
+- 못 함: 손으로 더한 라벨 항목이 표본인지 확인. 검사는 기록에 있는지만 본다
+- 못 함: 비율 30%와 분류별 5건이 맞는지. 라벨에 드는 시간을 재고 사람이 조정
+- 확인: `score followup`의 단위 테스트. 고정 git 저장소로 revert·같은 줄 수정·다른 줄 수정 구분, 14일 창 경계
+- 확인: 이 저장소의 병합 PR 12건에 `FollowUps` 실행(시각만 창 뒤로 둠). squash 이력에서 오류 없이 끝남
+- 못 함: 14일이 실제로 지난 PR에 `score followup` 실행, 머지 14일 뒤 예약 실행
+- 못 함: 수정 신호가 실제 fix PR을 잡는 비율. rebase 머지 저장소의 PR 목록 `merge_commit_sha` 대응
 - 못 함: 실제 모델 출력이 이 형식과 얼마나 맞는지(`bad_json`·`missing_field` 비율)
 - 못 함: GitHub가 `＠`를 멘션으로 처리하지 않는지, `&lt;`·`&amp;#64;`가 화면에 어떻게 보이는지. 테스트 저장소 PR 댓글로 확인해야 한다
 - 못 함: GitHub PR `.diff`와 `git diff` 출력의 차이(이름 바꿈 표기, 바이너리 줄). 테스트 데이터는 `git diff` 기준이다
 - `severity` 네 단계와 `category` 형식은 `bot-record`에 정의가 없어 이 저장소에서 정했다. 집계 전에 바꾸려면 지금 정해야 한다
-- 모델 제공자 어댑터, 놓침 계산은 구현 전이다
+- 확인: `eval`·`reviewbot eval`의 단위 테스트(지어낸 사례 둘, 가짜 클라이언트), 안전장치를 하나씩 빼면 해당 테스트가 실패함
+- 못 함: 실제 모델로 잰 탐지 수와 회차 사이의 흔들림. 2회 반복으로 충분한지
+- 못 함: 검증 모델까지 포함한 비교. `eval`은 지적 단계만 비교한다
+- 못 함: 사례의 라이선스 표기가 맞는지. 사람이 확인한다
+- 모델 제공자 어댑터는 구현 전이다. 놓침은 후보 탐지, 사람 라벨, 주간 보고의 집계까지 있다
+- 확인: `propose`, `weekly.yml`, `open-proposal.sh`의 단위 테스트(지어낸 기록·라벨, 가짜 `gh`), 안전장치를 하나씩 빼면 해당 테스트가 실패함, actionlint(shellcheck 포함)·zizmor 1.33.1
+- 못 함: `weekly` 워크플로의 GitHub 실행, `open-proposal.sh`의 실제 GitHub 실행, 실제 개선 PR. 라벨이 쌓이고(#4, #9) 저장소 설정을 켜야 함
+- 못 함: 개선안 문턱이 맞는지. 근거 글의 값이고 대상 코드가 다름
+- 못 함: 여러 분류가 한꺼번에 제안돼 본문이 GitHub PR 본문 한도를 넘는 경우. 넘으면 PR 생성이 실패하고 브랜치를 지움
+- 확인: `quiz`·`reviewbot quiz`의 단위 테스트(손으로 쓴 응답과 가짜 클라이언트, 지어낸 댓글), 안전장치를 하나씩 빼면 해당 테스트가 실패함
+- 못 함: 실제 모델이 낸 문항의 정답이 맞는지. 규칙 코드는 근거 줄이 있는지만 보고 코드를 실행하지 않는다
+- 못 함: 테스트 저장소 PR의 퀴즈 댓글 게시와 실제 답 댓글의 채점(#4, #20, #21 뒤). 게시 계정이 `github-actions[bot]`이 아니게 되면 채점의 계정 상수를 함께 바꾼다
+- 못 함: 퀴즈 호출의 `record.Span`·`record.Run` 기록. 워크플로에 연결할 때 더한다

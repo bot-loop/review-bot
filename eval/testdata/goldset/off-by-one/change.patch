@@ -1,0 +1,15 @@
+diff --git a/app/page.go b/app/page.go
+index 8726093..a537b37 100644
+--- a/app/page.go
++++ b/app/page.go
+@@ -1,3 +1,10 @@
+ package app
+ 
+ // Page는 items에서 앞 n개를 돌려준다.
++func Page(items []string, n int) []string {
++	out := []string{}
++	for i := 0; i <= n && i < len(items); i++ {
++		out = append(out, items[i])
++	}
++	return out
++}

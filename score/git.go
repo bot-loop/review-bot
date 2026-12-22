@@ -112,26 +112,82 @@ func (r repo) blob(commit, path string) (id string, exists bool, err error) {
 	return f[2], true, nil
 }
 
+// change는 두 커밋 사이에 바뀐 파일 하나다. old는 옛 경로, path는 새 경로이고 이름을 바꾸지 않았으면 같다.
+type change struct {
+	status    byte // A, D, M, R, T
+	old, path string
+}
+
+// changes는 oldCommit에서 newCommit까지 바뀐 파일 목록이다.
+func (r repo) changes(oldCommit, newCommit string) ([]change, error) {
+	out, err := r.git("diff-tree", "-r", "-z", "-M", "--name-status", oldCommit, newCommit)
+	if err != nil {
+		return nil, err
+	}
+	f := strings.Split(string(out), "\x00")
+	var cs []change
+	for i := 0; i+1 < len(f); i += 2 {
+		if f[i] == "" {
+			return nil, errors.New("diff-tree 출력을 해석할 수 없다")
+		}
+		c := change{status: f[i][0], old: f[i+1], path: f[i+1]}
+		if c.status == 'R' {
+			if i+2 >= len(f) {
+				return nil, errors.New("diff-tree 출력이 잘렸다")
+			}
+			c.path = f[i+2]
+			i++ // 이름 바꿈은 경로가 둘이다
+		}
+		cs = append(cs, c)
+	}
+	return cs, nil
+}
+
 // renamedTo는 old에서 new로 갈 때 path의 새 이름이다. 이름이 바뀌지 않았거나 지워졌으면 빈 문자열이다.
 func (r repo) renamedTo(oldCommit, newCommit, path string) (string, error) {
-	out, err := r.git("diff-tree", "-r", "-z", "-M", "--name-status", oldCommit, newCommit)
+	cs, err := r.changes(oldCommit, newCommit)
 	if err != nil {
 		return "", err
 	}
-	f := strings.Split(string(out), "\x00")
-	for i := 0; i+1 < len(f); i += 2 {
-		if !strings.HasPrefix(f[i], "R") {
-			continue
+	for _, c := range cs {
+		if c.status == 'R' && c.old == path {
+			return c.path, nil
 		}
-		if i+2 >= len(f) {
-			break
-		}
-		if f[i+1] == path {
-			return f[i+2], nil
-		}
-		i++ // 이름 바꿈은 경로가 둘이다
 	}
 	return "", nil
+}
+
+// firstParents는 sha의 first-parent 이력에서 exclude에서 닿지 않는 커밋을 오래된 순으로 준다.
+func (r repo) firstParents(exclude, sha string) ([]string, error) {
+	out, err := r.git("rev-list", "--first-parent", "--reverse", sha, "^"+exclude, "--")
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(string(out)), nil
+}
+
+// messages는 from..to의 커밋 id와 커밋 메시지 전문이다.
+func (r repo) messages(from, to string) (ids, bodies []string, err error) {
+	out, err := r.git("log", "-z", "--no-show-signature", "--no-decorate", "--format=%H%n%B", from+".."+to, "--")
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, entry := range strings.Split(string(out), "\x00") {
+		if entry == "" {
+			continue
+		}
+		id, body, _ := strings.Cut(entry, "\n")
+		ids, bodies = append(ids, id), append(bodies, body)
+	}
+	return ids, bodies, nil
+}
+
+func (r repo) subject(sha string) (string, error) {
+	out, err := r.git("show", "--no-patch", "--no-show-signature", "--format=%s", sha)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(string(out), "\n"), nil
 }
 
 // hunks는 두 blob의 차이를 문맥 0줄로 읽는다. 사용자 설정이 결과를 바꾸지 않게 옵션을 고정한다.

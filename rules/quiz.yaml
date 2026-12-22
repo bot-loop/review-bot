@@ -1,0 +1,6 @@
+# 측정 전 임시값
+version: 1
+max_questions: 5
+max_input_bytes: 262144
+max_output_tokens: 6000
+timeout_seconds: 180

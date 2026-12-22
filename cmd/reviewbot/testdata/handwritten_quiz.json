@@ -1,0 +1,1 @@
+{"questions":[{"evidence":[{"path":"app/main.go","line":3,"quote":"var x = 1"}],"kind":"output","question":"패키지를 초기화한 뒤 x의 값은 무엇인가요?","choices":["0","1"],"explanation":"선언과 함께 1을 넣음","answer":2},{"evidence":[{"path":"app/main.go","line":3,"quote":"var x = 2"}],"kind":"output","question":"근거 줄이 틀린 문항","choices":["a","b"],"explanation":"버려져야 함","answer":1}]}

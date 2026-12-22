@@ -50,6 +50,12 @@ func (r *Repo) Git(at time.Time, args ...string) string {
 // Commit은 files를 쓰고(값이 nil이면 삭제) at 시각의 커밋을 만들어 id를 돌려준다.
 func (r *Repo) Commit(at time.Time, files map[string]*string) string {
 	r.t.Helper()
+	return r.CommitMessage(at, "c", files)
+}
+
+// CommitMessage는 커밋 메시지를 정하는 Commit이다.
+func (r *Repo) CommitMessage(at time.Time, message string, files map[string]*string) string {
+	r.t.Helper()
 	for name, body := range files {
 		p := filepath.Join(r.Dir, name)
 		if body == nil {
@@ -66,7 +72,7 @@ func (r *Repo) Commit(at time.Time, files map[string]*string) string {
 		}
 	}
 	r.Git(at, "add", "--all")
-	r.Git(at, "commit", "--quiet", "--allow-empty", "-m", "c")
+	r.Git(at, "commit", "--quiet", "--allow-empty", "-m", message)
 	return r.Git(at, "rev-parse", "HEAD")
 }
 

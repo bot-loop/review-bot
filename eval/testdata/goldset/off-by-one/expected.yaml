@@ -1,0 +1,9 @@
+version: 1
+approved_by: []          # 확정한 사람이 없는 초안
+findings:
+  - id: off-by-one
+    path: app/page.go
+    start_line: 6
+    end_line: 6
+    category: correctness
+    note: i <= n이라 n보다 하나 많이 담음

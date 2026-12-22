@@ -4,6 +4,7 @@ package score
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -16,6 +17,9 @@ const (
 
 // Window는 머지 뒤 Outdated를 보는 기간이다.
 const Window = 7 * 24 * time.Hour
+
+// ErrWindowOpen은 창이 아직 끝나지 않아 채점할 수 없다는 오류다. Outdated도 이것을 감싼다.
+var ErrWindowOpen = errors.New("창이 아직 끝나지 않았다")
 
 // ReportVersion은 Report.Version 값이다.
 const ReportVersion = 1
@@ -93,7 +97,7 @@ func Outdated(ctx context.Context, t Target, ref string, now time.Time, items []
 	}
 	deadline := mergedAt.Add(Window)
 	if now.Before(deadline) {
-		return Report{}, fmt.Errorf("7일 창이 아직 끝나지 않았다(%s 이후에 실행)", deadline.Format(time.RFC3339))
+		return Report{}, fmt.Errorf("7일 %w(%s 이후에 실행)", ErrWindowOpen, deadline.Format(time.RFC3339))
 	}
 	observed, err := r.lastOnBranch(ref, deadline)
 	if err != nil {
