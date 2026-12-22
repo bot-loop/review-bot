@@ -44,7 +44,7 @@ type planCase struct {
 // 테스트용 규칙. 심각도 규칙 없음, 문턱 0.7.
 const (
 	testSeverityRules = "version: 1\nrules: []\n"
-	testReviewRules   = "version: 1\nquestion:\n  confidence_below: 0.7\nduplicate:\n  similarity_at_least: 0.6\n"
+	testReviewRules   = "version: 1\nquestion:\n  confidence_below: 0.7\nduplicate:\n  similarity_at_least: 0.6\nfinder:\n  max_input_bytes: 524288\n  max_output_tokens: 16000\n  timeout_seconds: 300\n"
 )
 
 func modelFinding(start, end int, severity string, confidence float64, body string) map[string]any {
