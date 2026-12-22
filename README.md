@@ -31,12 +31,12 @@
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
 | `.github/workflows/review.yml` | 재사용 리뷰 워크플로(test·analyze·publish job 분리) | 있음. `reviewbot analyze`가 없어 analyze job은 실패 |
-| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `plan` | 있음 |
+| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `plan`, `score` | 있음 |
 | `finding/` | 지적 형식과 검사 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성과 파일 기록 | 있음 |
 | `rules/` | 심각도 상한, 질문형 문턱, 중복 규칙 설정 | 계획 |
 | `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | 계획 |
-| `score/` | 반영·Outdated·놓침 계산 | 계획 |
+| `score/` | 반영·Outdated 계산. 놓침은 계획 | 있음 |
 | `goldset/` | 정답 PR 세트 | 계획 |
 | `examples/caller.yml` | 호출 저장소용 진입 워크플로 예시 | 있음 |
 | `scripts/` | publish job의 PR 읽기, 워크플로 검사 | 있음 |
@@ -173,6 +173,57 @@ reviewbot record --bot-version <판> --trigger <human|schedule|interject|bot> \
 | 1 | 검사 실패. stderr에 걸린 항목을 모두 남기고 파일에는 쓰지 않는다 |
 | 2 | 사용법, 파일 쓰기 실패 |
 
+## 채점
+
+`reviewbot score`는 지적 줄 범위가 바뀌었는지 git diff로 판정한다. 봇 지적과 사람 리뷰 댓글을 같은 함수로 채점한다. 모델도 네트워크도 쓰지 않고 로컬 clone만 읽는다.
+
+```sh
+gh api --paginate repos/<owner>/<name>/pulls/<번호>/comments > comments.json
+
+reviewbot score merged --repository <owner/name> --pr <번호> --merge-sha <커밋> \
+  --findings <validate 결과 JSON> --review-sha <커밋> --comments comments.json \
+  [--repo <clone 경로>] [--out <파일>]
+
+# 머지 7일 뒤
+reviewbot score outdated --ref origin/main <위와 같은 인자>
+```
+
+| 방식 | Score | 비교 |
+|---|---|---|
+| `merged` | `applied_before_merge` | 리뷰한 커밋 → 머지 커밋 |
+| `outdated` | `outdated_7d` | 머지 커밋 → `--ref` first-parent 이력에서 머지 7일 안의 마지막 커밋 |
+
+- 입력: `--findings`(`--review-sha`와 함께), `--comments` 중 하나 이상
+- 사람 댓글: `original_commit_id`, `original_line`, `original_start_line`을 쓴다. `subject_type`이 `file`인 파일 단위 댓글은 줄 번호가 와도 `no_line`이다. 답글과 봇 계정 댓글은 뺀다. 작성자 이름은 읽지 않는다
+- 결과: `scores`의 한 줄이 `name`, `finding_id`, `author`(`bot`·`human`), `value`(`true`·`false`·`null`), `undecidable`(이유)과 위치를 담는다. `name`은 `bot-record`의 Score 이름이자 온톨로지 Finding 속성 이름이다
+- 합계: `summary`에 작성 주체별 `true`·`false`·`undecidable` 개수와 `rate`(`true / (true + false)`, 판정이 없으면 `null`)
+- 바뀜: 범위 안 줄의 수정·삭제, 범위 안쪽에 끼워 넣은 줄. 범위 바로 앞뒤에 끼워 넣은 줄은 아니다
+- 줄 이동: 위쪽 삽입·삭제로 밀린 줄과 파일 이름 바꿈은 따라간다
+- `outdated`는 머지 전에 바뀐 범위면 머지 커밋에서 그 자리를 대신한 hunk 전체를 본다
+- 종료 코드: 0 채점 끝(판정 불가 포함), 1 입력 해석 불가·머지 커밋 없음·7일 창이 안 끝남·git 실패, 2 사용법·파일 입출력
+
+판정 불가(`value: null`) 이유:
+
+| 코드 | 조건 |
+|---|---|
+| `no_line` | 줄이 없는 댓글(파일 단위) |
+| `old_side` | 지워진 쪽 줄에 단 댓글 |
+| `commit_missing` | 리뷰한 커밋이 clone에 없음(force push, 얕은 clone) |
+| `not_in_commit` | 리뷰한 커밋에 그 파일이 없음 |
+| `range_out_of_file` | 줄 범위가 파일 밖 |
+| `not_regular_file` | 심볼릭 링크, 서브모듈 |
+| `file_deleted` | 파일이 지워졌거나 git이 이름 바꿈을 못 찾음 |
+| `binary` | hunk가 없는 차이 |
+| `moved` | 지워진 범위가 같은 글자 그대로 다른 자리에 생김 |
+| `range_removed` | `outdated`에서 머지 커밋에 남은 줄이 없음 |
+
+한계:
+
+- 두 커밋의 최종 차이만 본다. 바꿨다가 되돌린 줄은 바뀌지 않은 것으로 센다
+- `merged`는 그사이 main에서 들어온 다른 PR의 같은 줄 변경도 반영으로 센다
+- 다른 파일로 옮긴 코드, 일부만 옮긴 범위는 바뀐 것으로 센다
+- `--ref`는 머지 7일 뒤까지 fetch한 상태여야 한다. 명령은 이를 확인하지 못한다
+
 ## 검증
 
 ```sh
@@ -187,12 +238,15 @@ bash scripts/lint-workflows.sh
 
 - 확인: `finding`·`cmd/reviewbot`의 단위 테스트(`go test -race ./...`), `git diff`로 만든 diff에 CLI 실행, 이유 코드 17개를 하나씩 빼면 해당 테스트가 실패함, `Sanitize` 퍼징 2분
 - 확인: `runrecord`·`record` 명령의 단위 테스트. 기록한 줄을 `bot-record`의 해석기로 다시 읽어 `Validate` 통과
+- 확인: `score`의 단위 테스트. 고정 git 저장소로 반영·미반영·줄 이동·파일 삭제, 봇 지적과 사람 댓글의 작성 주체 구분, 7일 창 경계
 - 못 함: Actions에서 `record` 실행(리뷰 워크플로가 아직 `record`를 부르지 않음)
 - 확인: `context`·`plan`·워크플로 파일 검사의 단위 테스트, actionlint(shellcheck 포함)·zizmor 1.33.1, 닫힌 PR에 `fetch-pr.sh`와 `plan` 실행
 - 못 함: `review.yml`을 GitHub에서 호출부터 게시까지 실행. 확인할 항목은 설계 문서 「확인한 것과 확인 못 한 것」에 있고 #9에서 확인
 - 못 함: 리뷰 게시 API가 `review.json`을 받는지. 쓰기 요청을 보내지 않음
+- 못 함: 실제 PR의 리뷰 댓글과 squash 머지에 `score` 실행
+- 못 함: 머지 7일 뒤 예약 실행, 결과의 온톨로지 반영
 - 못 함: 실제 모델 출력이 이 형식과 얼마나 맞는지(`bad_json`·`missing_field` 비율)
 - 못 함: GitHub가 `＠`를 멘션으로 처리하지 않는지, `&lt;`·`&amp;#64;`가 화면에 어떻게 보이는지. 테스트 저장소 PR 댓글로 확인해야 한다
 - 못 함: GitHub PR `.diff`와 `git diff` 출력의 차이(이름 바꿈 표기, 바이너리 줄). 테스트 데이터는 `git diff` 기준이다
 - `severity` 네 단계와 `category` 형식은 `bot-record`에 정의가 없어 이 저장소에서 정했다. 집계 전에 바꾸려면 지금 정해야 한다
-- 지적 생성(`analyze`), 검증, 채점은 구현 전이다
+- 지적 생성(`analyze`), 검증, 놓침 계산은 구현 전이다
