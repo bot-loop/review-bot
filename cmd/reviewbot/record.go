@@ -84,7 +84,7 @@ func runRecord(args []string, stderr io.Writer) int {
 // readModelRuns는 finder.json과, 있으면 verifier.json을 읽는다.
 func readModelRuns(dir string) ([]model.Run, int, error) {
 	var out []model.Run
-	for _, stage := range []string{stageFinder, "verifier"} {
+	for _, stage := range []string{stageFinder, stageVerifier} {
 		name := stage + ".json"
 		data, code, err := readLimited(filepath.Join(dir, name), maxRunBytes)
 		if stage != stageFinder && errors.Is(err, fs.ErrNotExist) {

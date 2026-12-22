@@ -47,16 +47,21 @@ var (
 	rulesArgRe = regexp.MustCompile(`(?:^|\s)--?rules(?:=|(?:\s|\\\n)+)(\S*)`)
 	// run 안의 --prompt 값.
 	promptArgRe = regexp.MustCompile(`(?:^|\s)--?prompt(?:=|(?:\s|\\\n)+)(\S*)`)
-	tokenRe     = regexp.MustCompile(`(?i)\bgithub\s*(\.\s*token\b|\[\s*'token')|toJSON\(\s*github\s*\)`)
+	// run 안에서 부르는 모델 하위 명령.
+	commandRe = regexp.MustCompile(`reviewbot"? (analyze|verify)\b`)
+	tokenRe   = regexp.MustCompile(`(?i)\bgithub\s*(\.\s*token\b|\[\s*'token')|toJSON\(\s*github\s*\)`)
 
 	jobPermissions = map[string]any{
 		"test":    map[string]any{"contents": "read"},
 		"analyze": map[string]any{"contents": "read"},
 		"publish": map[string]any{"pull-requests": "write"},
 	}
-	// 비밀값과 토큰이 나타날 수 있는 단계의 env.
-	secretSteps = []string{"analyze/지적 생성"}
-	tokenSteps  = []string{"publish/PR 상태 읽기", "publish/리뷰 게시"}
+	// 비밀값이 나타날 수 있는 단계의 env와 그 단계가 받는 비밀값 하나.
+	secretSteps = map[string]string{"analyze/지적 생성": "model_api_key", "analyze/지적 검증": "verifier_api_key"}
+	// 토큰이 나타날 수 있는 단계의 env.
+	tokenSteps = []string{"publish/PR 상태 읽기", "publish/리뷰 게시"}
+	// 모델을 부르는 하위 명령이 읽는 프롬프트.
+	promptFiles = map[string]string{"analyze": "tool/prompts/finder.md", "verify": "tool/prompts/verifier.md"}
 )
 
 // parseYAML은 중복 키와 앵커·별칭을 거부한다. 검사와 실제 해석이 갈리는 길을 없애려는 것이다.
@@ -168,7 +173,7 @@ func checkReviewWorkflow(src []byte) []string {
 			if len(at) == 6 && at[0] == "jobs" && at[2] == "steps" && at[4] == "env" {
 				step = at[1] + "/" + at[3]
 			}
-			if secretsRe.MatchString(s) && !slices.Contains(secretSteps, step) {
+			if secretsRe.MatchString(s) && (secretSteps[step] == "" || s != "${{ secrets."+secretSteps[step]+" }}") {
 				fail(ruleSecrets)
 			}
 			if tokenRe.MatchString(s) && !slices.Contains(tokenSteps, step) {
@@ -232,8 +237,12 @@ func checkStep(job string, step map[string]any, fail func(string)) {
 			fail(ruleRun)
 		}
 		// 규칙은 도구 커밋에서만 읽는다. 호출 저장소의 rules/는 PR이 바꿀 수 있다.
+		var want string
+		if c := commandRe.FindStringSubmatch(run); c != nil {
+			want = promptFiles[c[1]]
+		}
 		for _, m := range promptArgRe.FindAllStringSubmatch(run, -1) {
-			if m[1] != "tool/prompts/finder.md" {
+			if m[1] != want {
 				fail(rulePrompt)
 			}
 		}
@@ -316,8 +325,10 @@ func TestReviewWorkflowRecordBeforeUpload(t *testing.T) { assertRules(t, ruleRec
 
 func TestReviewWorkflowPromptSource(t *testing.T) {
 	assertRules(t, rulePrompt)
-	if !strings.Contains(readSource(t, reviewWorkflow), "--prompt tool/prompts/finder.md") {
-		t.Error("review.yml이 --prompt tool/prompts/finder.md를 넘기지 않는다")
+	for _, prompt := range promptFiles {
+		if !strings.Contains(readSource(t, reviewWorkflow), "--prompt "+prompt) {
+			t.Errorf("review.yml이 --prompt %s를 넘기지 않는다", prompt)
+		}
 	}
 }
 
@@ -376,6 +387,10 @@ func TestWorkflowCheckCatchesMutations(t *testing.T) {
 		{"record_missing", "      - id: record\n", "      - id: other\n", ruleRecord},
 		{"upload_before_record", "      - id: finder\n", "      - id: upload\n      - id: finder\n", ruleRecordOrder},
 		{"prompt_from_base", "--prompt tool/prompts/finder.md", "--prompt base/prompts/finder.md", rulePrompt},
+		{"verifier_key_in_finder", keyEnv, "          MODEL_API_KEY: ${{ secrets.verifier_api_key }}\n", ruleSecrets},
+		{"finder_key_in_verifier", "${{ secrets.verifier_api_key }}", "${{ secrets.model_api_key }}", ruleSecrets},
+		{"verifier_prompt_from_base", "--prompt tool/prompts/verifier.md", "--prompt base/prompts/verifier.md", rulePrompt},
+		{"verifier_reads_finder_prompt", "--prompt tool/prompts/verifier.md", "--prompt tool/prompts/finder.md", rulePrompt},
 		{"duplicate_key", "    needs: test\n", "    needs: test\n    needs: test\n", ruleYAML},
 		{"anchor", "    needs: test\n", "    needs: &n test\n", ruleYAML},
 	}

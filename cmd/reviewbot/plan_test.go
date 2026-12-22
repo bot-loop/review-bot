@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 	"github.com/bot-loop/review-bot/finding"
 	"github.com/bot-loop/review-bot/policy"
 	"github.com/bot-loop/review-bot/score"
+	"github.com/bot-loop/review-bot/verify"
 )
 
 var (
@@ -37,14 +39,18 @@ type planCase struct {
 	meta                         contextMeta
 	noAnalysis                   bool
 	rawFindings, digest          string // 비어 있지 않으면 대신 쓴다
-	severityRules, reviewRules   string
-	noRules                      string // 비어 있지 않으면 이 규칙 파일을 만들지 않는다
+	// verdicts는 nil이면 검사를 통과한 지적 전부를 소스로만 확인으로 둔다.
+	verdicts                   []verify.Verdict
+	rawVerdicts                string // 비어 있지 않으면 verdicts.json 내용
+	severityRules, reviewRules string
+	noRules                    string // 비어 있지 않으면 이 규칙 파일을 만들지 않는다
 }
 
 // 테스트용 규칙. 심각도 규칙 없음, 문턱 0.7.
 const (
+	testVerifierRules = "verifier:\n  max_findings: 20\n  max_file_bytes: 262144\n  max_output_tokens: 4000\n  timeout_seconds: 30\n"
 	testSeverityRules = "version: 1\nrules: []\n"
-	testReviewRules   = "version: 1\nquestion:\n  confidence_below: 0.7\nduplicate:\n  similarity_at_least: 0.6\nfinder:\n  max_input_bytes: 524288\n  max_output_tokens: 16000\n  timeout_seconds: 300\n"
+	testReviewRules   = "version: 1\nquestion:\n  confidence_below: 0.7\nduplicate:\n  similarity_at_least: 0.6\nfinder:\n  max_input_bytes: 524288\n  max_output_tokens: 16000\n  timeout_seconds: 300\n" + testVerifierRules
 )
 
 func modelFinding(start, end int, severity string, confidence float64, body string) map[string]any {
@@ -119,7 +125,8 @@ func (c *planCase) run(t *testing.T) planRun {
 			}
 			findings = string(data)
 		}
-		data := zipBytes(t, zipEntry{name: "meta.json", body: string(meta)}, zipEntry{name: "findings.json", body: findings})
+		data := zipBytes(t, zipEntry{name: "meta.json", body: string(meta)}, zipEntry{name: "findings.json", body: findings},
+			zipEntry{name: "verdicts.json", body: c.verdictsJSON(t, findings)})
 		sum := sha256.Sum256(data)
 		analysis, digest = artifactDir(t, data), hex.EncodeToString(sum[:])
 	}
@@ -165,6 +172,38 @@ func (c *planCase) run(t *testing.T) planRun {
 	return r
 }
 
+// verdictsJSON은 verdicts.json 내용이다.
+func (c *planCase) verdictsJSON(t *testing.T, findings string) string {
+	t.Helper()
+	if c.rawVerdicts != "" {
+		return c.rawVerdicts
+	}
+	verdicts := c.verdicts
+	if verdicts == nil {
+		verdicts = sourceVerdicts(t, planDiff, findings)
+	}
+	data, err := json.Marshal(verdictsFile{Version: 1, HeadSHA: headSHA, Verdicts: verdicts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// sourceVerdicts는 검사를 통과한 지적 전부에 「소스로만 확인」을 준다. 해석할 수 없는 입력이면 빈 목록이다.
+func sourceVerdicts(t *testing.T, diff, findings string) []verify.Verdict {
+	t.Helper()
+	out := []verify.Verdict{}
+	d, diffErr := finding.ParseDiff(strings.NewReader(diff))
+	f, err := finding.DecodeFile(strings.NewReader(findings))
+	if diffErr != nil || err != nil {
+		return out
+	}
+	for _, x := range finding.Validate(d, f).Accepted {
+		out = append(out, verify.Verdict{ID: x.ID, Grade: verify.ConfirmedBySource})
+	}
+	return out
+}
+
 func (r planRun) expect(t *testing.T, action, reason string, post bool) planRun {
 	t.Helper()
 	if r.code != 0 {
@@ -192,6 +231,7 @@ func TestPlanFindingsReview(t *testing.T) {
 
 	want := planResult{
 		Version: 1, Action: actionFindings, Reason: reasonOK, Post: true, Result: true, Accepted: 3, Questions: 1,
+		Grades:   map[verify.Grade]int{verify.ConfirmedBySource: 3},
 		Rejected: map[finding.Reason]int{finding.ReasonOutsideHunk: 1},
 	}
 	if !reflect.DeepEqual(r.result, want) {
@@ -209,11 +249,11 @@ func TestPlanFindingsReview(t *testing.T) {
 	}
 	first, second, third := r.review.Comments[0], r.review.Comments[1], r.review.Comments[2]
 	id := finding.ID("x.go", 2, 3, "치명")
-	wantFirst := "<!-- reviewbot:finding id=" + id + " -->\n**[critical] correctness** (확신 0.80)\n\n<!-- reviewbot:body -->\n치명\n<!-- /reviewbot:body -->\n\n근거 줄: 2, 3"
+	wantFirst := "<!-- reviewbot:finding id=" + id + " -->\n**[critical] correctness** (확신 0.80)\n\n<!-- reviewbot:body -->\n치명\n<!-- /reviewbot:body -->\n\n근거 줄: 2, 3\n확인: 소스로만 확인"
 	if first.Body != wantFirst {
 		t.Errorf("심각도 높은 지적이 먼저여야 한다: %q", first.Body)
 	}
-	if !strings.HasSuffix(second.Body, "근거 줄: 2\n반례: 반례 글") {
+	if !strings.HasSuffix(second.Body, "근거 줄: 2\n확인: 소스로만 확인\n반례: 반례 글") {
 		t.Errorf("second = %q", second.Body)
 	}
 	if !strings.Contains(third.Body, "**[질문] correctness** (확신 0.10)") {
@@ -274,7 +314,7 @@ func TestPlanLowConfidenceBecomesQuestion(t *testing.T) {
 		"**[질문] correctness** (확신 0.00)\n\n" +
 		"확신이 낮은 지적입니다. 아래 내용이 이 변경에 해당하나요?\n\n" +
 		"<!-- reviewbot:body -->\n확신 없는 지적\n<!-- /reviewbot:body -->\n\n" +
-		"근거 줄: 2, 3\n반례: 반례 글"
+		"근거 줄: 2, 3\n확인: 소스로만 확인\n반례: 반례 글"
 	if len(r.review.Comments) != 1 || r.review.Comments[0].Body != want {
 		t.Errorf("comments = %+v", r.review.Comments)
 	}
@@ -557,6 +597,170 @@ func TestPlanUsageErrors(t *testing.T) {
 	}
 }
 
+// gradedCase는 지적 하나에 판정 하나를 붙인 plan 입력이다.
+func gradedCase(grade verify.Grade, reason verify.GradeReason, confidence float64) *planCase {
+	c := newPlanCase()
+	c.findings = []map[string]any{modelFinding(2, 2, "high", confidence, "본문")}
+	c.verdicts = []verify.Verdict{{ID: finding.ID("x.go", 2, 2, "본문"), Grade: grade, Reason: reason}}
+	return c
+}
+
+// TestPlanGrades는 이슈 완료 조건이다. 네 등급마다 표시가 다르다.
+func TestPlanGrades(t *testing.T) {
+	id := finding.ID("x.go", 2, 2, "본문")
+	head := "<!-- reviewbot:finding id=" + id + " -->\n**[high] correctness** (확신 0.80)\n\n" +
+		"<!-- reviewbot:body -->\n본문\n<!-- /reviewbot:body -->\n\n근거 줄: 2\n확인: "
+	for grade, name := range map[verify.Grade]string{
+		verify.ConfirmedByTest: "테스트로 확인", verify.ConfirmedBySource: "소스로만 확인",
+	} {
+		t.Run(string(grade), func(t *testing.T) {
+			r := gradedCase(grade, "", 0.8).run(t).expect(t, actionFindings, reasonOK, true)
+			it := r.judged.Accepted[0]
+			if r.review.Comments[0].Body != head+name || it.Grade != grade || it.Form != policy.Statement ||
+				r.result.Grades[grade] != 1 || !strings.Contains(r.summary, "- grade `"+string(grade)+"`: 1") {
+				t.Errorf("body = %q item = %+v plan = %+v", r.review.Comments[0].Body, it, r.result)
+			}
+			// 등급은 확신이 낮은 지적을 지적형으로 올리지 않는다.
+			r = gradedCase(grade, "", 0.1).run(t).expect(t, actionFindings, reasonOK, true)
+			body := r.review.Comments[0].Body
+			if r.result.Questions != 1 || !strings.Contains(body, questionLead) || strings.Contains(body, unverifiedLead) {
+				t.Errorf("body = %q", body)
+			}
+		})
+	}
+	t.Run("unverified", func(t *testing.T) {
+		for _, confidence := range []float64{0.8, 0.1} {
+			r := gradedCase(verify.Unverified, verify.ReasonUnclear, confidence).run(t).expect(t, actionFindings, reasonOK, true)
+			want := fmt.Sprintf("<!-- reviewbot:finding id=%s -->\n**[질문] correctness** (확신 %.2f)\n\n", id, confidence) +
+				unverifiedLead + "\n\n<!-- reviewbot:body -->\n본문\n<!-- /reviewbot:body -->\n\n근거 줄: 2\n확인: 미검증"
+			it := r.judged.Accepted[0]
+			if r.review.Comments[0].Body != want || it.Form != policy.Question || it.GradeReason != verify.ReasonUnclear ||
+				r.result.Questions != 1 {
+				t.Errorf("body = %q item = %+v", r.review.Comments[0].Body, it)
+			}
+		}
+	})
+	t.Run("refuted_by_test", func(t *testing.T) {
+		c := gradedCase(verify.RefutedByTest, "", 0.8)
+		c.findings = append(c.findings, modelFinding(3, 3, "low", 0.9, "남는 지적"))
+		c.verdicts = append(c.verdicts, verify.Verdict{ID: finding.ID("x.go", 3, 3, "남는 지적"), Grade: verify.ConfirmedBySource})
+		r := c.run(t).expect(t, actionFindings, reasonOK, true)
+		if len(r.review.Comments) != 1 || strings.Contains(r.review.Comments[0].Body, id) ||
+			r.review.Body != marker(actionFindings, headSHA)+"\n자동 리뷰 지적 1건. 제외: 테스트로 반증 1건" ||
+			r.result.Withheld[policy.ReasonRefutedByTest] != 1 || r.result.Accepted != 1 ||
+			len(r.judged.Withheld) != 1 || r.judged.Withheld[0].ID != id || r.judged.Withheld[0].Reason != "refuted_by_test" ||
+			!strings.Contains(r.summary, "- withheld `refuted_by_test`: 1") {
+			t.Errorf("review = %+v plan = %+v withheld = %+v", r.review, r.result, r.judged.Withheld)
+		}
+		r = gradedCase(verify.RefutedByTest, "", 0.8).run(t).expect(t, actionNone, reasonNoFindings, false)
+		if !strings.Contains(r.summary, "- withheld `refuted_by_test`: 1") {
+			t.Errorf("summary = %q", r.summary)
+		}
+	})
+}
+
+// 반증된 지적은 중복 비교 대상이 아니고, 중복과 반증은 함께 센다.
+func TestPlanGradeBeforeDuplicate(t *testing.T) {
+	c := newPlanCase()
+	c.findings = []map[string]any{
+		modelFinding(2, 2, "critical", 0.9, "같은 지적 문장"), modelFinding(2, 3, "low", 0.9, "같은 지적 문장"),
+		modelFinding(2, 2, "medium", 0.9, "같은 지적 문장 둘"), modelFinding(3, 3, "low", 0.9, "다른 말"),
+		modelFinding(2, 3, "low", 0.9, "다른 말"),
+	}
+	c.verdicts = []verify.Verdict{
+		{ID: finding.ID("x.go", 2, 2, "같은 지적 문장"), Grade: verify.RefutedByTest},
+		{ID: finding.ID("x.go", 2, 3, "같은 지적 문장"), Grade: verify.ConfirmedBySource},
+	}
+	r := c.run(t).expect(t, actionFindings, reasonOK, true)
+	if r.result.Withheld[policy.ReasonRefutedByTest] != 1 || r.result.Withheld[policy.ReasonDuplicate] != 2 ||
+		r.result.Accepted != 2 || !strings.HasSuffix(r.review.Body, ". 제외: 중복 2건, 테스트로 반증 1건") {
+		t.Errorf("body = %q plan = %+v", r.review.Body, r.result)
+	}
+}
+
+func TestPlanVerdictCounterexample(t *testing.T) {
+	base := func(grade verify.Grade, counterexample string) *planCase {
+		c := gradedCase(grade, "", 0.8)
+		c.findings[0]["counterexample"] = "지적의 반례"
+		c.verdicts[0].Counterexample = counterexample
+		return c
+	}
+	body := func(c *planCase) string {
+		return c.run(t).expect(t, actionFindings, reasonOK, true).review.Comments[0].Body
+	}
+	// 미검증 질문에는 검증 모델의 반례를 다시 무력화해 싣는다.
+	if got := body(base(verify.Unverified, "<b>@team")); !strings.HasSuffix(got, "\n반례: &lt;b>＠team") {
+		t.Errorf("body = %q", got)
+	}
+	for _, c := range []*planCase{
+		base(verify.Unverified, ""), base(verify.Unverified, strings.Repeat("a", 2001)),
+		base(verify.ConfirmedBySource, "검증의 반례"),
+	} {
+		if got := body(c); !strings.HasSuffix(got, "\n반례: 지적의 반례") {
+			t.Errorf("body = %q", got)
+		}
+	}
+	if got := body(base(verify.Unverified, strings.Repeat("a", 2000))); !strings.HasSuffix(got, "반례: "+strings.Repeat("a", 2000)) {
+		t.Errorf("body = %q", got)
+	}
+}
+
+func TestPlanMissingVerdictIsQuestion(t *testing.T) {
+	c := newPlanCase()
+	c.verdicts = []verify.Verdict{{ID: "0000000000000000", Grade: verify.ConfirmedByTest}}
+	r := c.run(t).expect(t, actionFindings, reasonOK, true)
+	it := r.judged.Accepted[0]
+	if it.Grade != verify.Unverified || it.GradeReason != verify.ReasonNoVerdict || it.Form != policy.Question ||
+		!strings.Contains(r.review.Comments[0].Body, "확인: 미검증") {
+		t.Errorf("item = %+v body = %q", it, r.review.Comments[0].Body)
+	}
+}
+
+func (c *planCase) expectVerdictError(t *testing.T, want string) {
+	t.Helper()
+	r := c.run(t)
+	if r.code != 1 || strings.Count(r.stderr, "\n") != 1 || !strings.Contains(r.stderr, want) {
+		t.Errorf("code=%d stderr=%q, want %q", r.code, r.stderr, want)
+	}
+}
+
+func TestPlanRejectsDuplicateVerdicts(t *testing.T) {
+	c := gradedCase(verify.Unverified, verify.ReasonUnclear, 0.8)
+	id := c.verdicts[0].ID
+	c.verdicts = append(c.verdicts, verify.Verdict{ID: id, Grade: verify.ConfirmedByTest})
+	c.expectVerdictError(t, "같은 id")
+}
+
+func TestPlanRejectsVerdictsForOtherHead(t *testing.T) {
+	c := newPlanCase()
+	c.rawVerdicts = `{"version":1,"head_sha":"` + baseSHA + `","verdicts":[]}`
+	c.expectVerdictError(t, "커밋이 이 실행과 다르다")
+}
+
+func TestPlanRejectsBadVerdicts(t *testing.T) {
+	head := `"head_sha":"` + headSHA + `"`
+	for raw, want := range map[string]string{
+		`{"version":2,` + head + `,"verdicts":[]}`:                              "해석할 수 없다",
+		`{"version":1,` + head + `,"verdicts":[],"votes":3}`:                    "해석할 수 없다",
+		`{"version":1,` + head + `,"verdicts":[{"id":"a","grade":"verified"}]}`: "모르는 등급",
+		`x`: "해석할 수 없다",
+	} {
+		c := newPlanCase()
+		c.rawVerdicts = raw
+		c.expectVerdictError(t, want)
+	}
+}
+
+// 분석 artifact에 verdicts.json이 없으면 게시하지 않고 실패한다.
+func TestPlanRequiresVerdicts(t *testing.T) {
+	data := zipBytes(t, zipEntry{name: "meta.json", body: "{}"}, zipEntry{name: "findings.json", body: emptyFindings})
+	sum := sha256.Sum256(data)
+	a := planArgs{analysisDir: artifactDir(t, data), digest: hex.EncodeToString(sum[:])}
+	if _, _, code, err := validateAnalysis(a, "unused"); code != exitInput || err == nil {
+		t.Errorf("code=%d err=%v", code, err)
+	}
+}
+
 // TestRuleChangePREndToEnd는 이슈 완료 조건이다. head에서 AGENTS.md를 바꾼 PR이
 // base의 규칙으로 모델 입력을 만들고, 지적 대신 사람 검토 표시를 남긴다.
 func TestRuleChangePREndToEnd(t *testing.T) {
@@ -581,7 +785,8 @@ func TestRuleChangePREndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := zipBytes(t, zipEntry{name: "meta.json", body: string(meta)}, zipEntry{name: "findings.json", body: string(findings)})
+	data := zipBytes(t, zipEntry{name: "meta.json", body: string(meta)}, zipEntry{name: "findings.json", body: string(findings)},
+		zipEntry{name: "verdicts.json", body: `{"version":1,"head_sha":"` + head + `","verdicts":[]}`})
 	prDir := t.TempDir()
 	writeFile(t, prDir, "pull.json", `{"state":"open","head":{"sha":"`+head+`"},"base":{"ref":"main"},"changed_files":2}`)
 	writeFile(t, prDir, "files.json", `[[{"filename":"AGENTS.md"},{"filename":"x.go"}]]`)

@@ -23,7 +23,10 @@ jobs:
     with:
       model_provider: example-provider
       model: example-model
+      verifier_provider: example-provider
+      verifier_model: example-verifier-model
       data_scope: internal
       test_command: go test ./...
     secrets:
       model_api_key: ${{ secrets.REVIEW_MODEL_API_KEY }}
+      verifier_api_key: ${{ secrets.REVIEW_VERIFIER_API_KEY }}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/bot-loop/review-bot/finding"
 	"github.com/bot-loop/review-bot/policy"
+	"github.com/bot-loop/review-bot/verify"
 )
 
 const planUsage = `       reviewbot plan --pr-dir <폴더> --pr <번호> --base-ref <브랜치> --base <SHA> --head <SHA>
@@ -33,6 +34,10 @@ const (
 	bodyStart    = "<!-- reviewbot:body -->"
 	bodyEnd      = "<!-- /reviewbot:body -->"
 	questionLead = "확신이 낮은 지적입니다. 아래 내용이 이 변경에 해당하나요?"
+	// 미검증 질문의 첫 줄. 확신이 낮아도 이 문구를 쓴다.
+	unverifiedLead = "근거를 확인하지 못한 지적입니다. 아래 내용이 이 변경에 해당하나요?"
+	// finding.Validate가 반례에 거는 한도와 같다.
+	maxCounterexampleBytes = 2000
 )
 
 // 게시 행동.
@@ -54,6 +59,13 @@ const (
 	reasonOK              = "ok"
 )
 
+// gradeNames는 댓글에 적는 등급 이름이다. 반증된 지적은 게시하지 않는다.
+var gradeNames = map[verify.Grade]string{
+	verify.ConfirmedByTest:   "테스트로 확인",
+	verify.ConfirmedBySource: "소스로만 확인",
+	verify.Unverified:        "미검증",
+}
+
 type planArgs struct {
 	prDir, baseRef, base, head, analysisDir, digest string
 	pr                                              int
@@ -70,6 +82,7 @@ type planResult struct {
 	Accepted      int                    `json:"accepted"`
 	Questions     int                    `json:"questions"`          // accepted 중 질문형
 	Withheld      map[string]int         `json:"withheld,omitempty"` // 이유별로 뺀 지적 수
+	Grades        map[verify.Grade]int   `json:"grades,omitempty"`   // accepted의 등급별 수
 	Rejected      map[finding.Reason]int `json:"rejected"`
 }
 
@@ -254,7 +267,7 @@ func decide(a planArgs) (res planResult, rv review, judged findingResult, code i
 		res.Reason = reasonNoAnalysis
 		return res, rv, judged, exitOK, nil
 	}
-	result, code, err := validateAnalysis(a, diffPath)
+	result, verdicts, code, err := validateAnalysis(a, diffPath)
 	if err != nil {
 		return res, rv, judged, code, err
 	}
@@ -263,12 +276,10 @@ func decide(a planArgs) (res planResult, rv review, judged findingResult, code i
 			res.Rejected[reason]++
 		}
 	}
-	items := make([]policy.Item, 0, len(result.Accepted))
-	for _, f := range result.Accepted {
-		items = append(items, a.rules.Apply(f))
-	}
+	items, refuted := grade(a.rules, result.Accepted, verdicts)
 	sortItems(items)
 	items, withheld := dropDuplicates(a.rules, items, commentTargets(slices.Concat(commentPages...), a.head))
+	withheld = append(refuted, withheld...)
 	for _, w := range withheld {
 		if res.Withheld == nil {
 			res.Withheld = map[string]int{}
@@ -279,6 +290,10 @@ func decide(a planArgs) (res planResult, rv review, judged findingResult, code i
 		if it.Form == policy.Question {
 			res.Questions++
 		}
+		if res.Grades == nil {
+			res.Grades = map[verify.Grade]int{}
+		}
+		res.Grades[it.Grade]++
 	}
 	res.Accepted, res.Result = len(items), true
 	judged = findingResult{
@@ -294,13 +309,48 @@ func decide(a planArgs) (res planResult, rv review, judged findingResult, code i
 	if res.Questions > 0 {
 		count += fmt.Sprintf("(질문 %d건 포함)", res.Questions)
 	}
+	var excluded []string
 	if n := res.Withheld[policy.ReasonDuplicate]; n > 0 {
-		count += fmt.Sprintf(". 제외: 중복 %d건", n)
+		excluded = append(excluded, fmt.Sprintf("중복 %d건", n))
+	}
+	if n := res.Withheld[policy.ReasonRefutedByTest]; n > 0 {
+		excluded = append(excluded, fmt.Sprintf("테스트로 반증 %d건", n))
+	}
+	if len(excluded) > 0 {
+		count += ". 제외: " + strings.Join(excluded, ", ")
 	}
 	rv.Body = marker(actionFindings, a.head) + "\n" + count
 	rv.Comments = comments(items)
 	markPosted(&res, reviews, marker(res.Action, a.head))
 	return res, rv, judged, exitOK, nil
+}
+
+// grade는 지적에 규칙과 등급을 적용한다. 반증된 지적은 따로 돌려주고, 판정이 없는 지적은 미검증이다.
+// verdicts.json의 반례는 모델이 쓴 글이라 다시 무력화한다. 미검증 질문과 반증 기록에만 싣는다.
+func grade(r policy.Rules, found []finding.Finding, verdicts map[string]verify.Verdict) ([]policy.Item, []policy.Withheld) {
+	items, refuted := make([]policy.Item, 0, len(found)), []policy.Withheld{}
+	for _, f := range found {
+		v, ok := verdicts[f.ID]
+		if !ok {
+			v = verify.Skip(f.ID, verify.ReasonNoVerdict)
+		}
+		reason := v.Reason
+		if v.Grade != verify.Unverified {
+			reason = ""
+		}
+		it := r.Apply(f).Graded(v.Grade, reason)
+		if v.Grade == verify.Unverified || v.Grade == verify.RefutedByTest {
+			if c, _ := finding.Sanitize(v.Counterexample); c != "" && len(c) <= maxCounterexampleBytes {
+				it.Counterexample = c
+			}
+		}
+		if v.Grade == verify.RefutedByTest {
+			refuted = append(refuted, policy.Withheld{Item: it, Reason: policy.ReasonRefutedByTest})
+			continue
+		}
+		items = append(items, it)
+	}
+	return items, refuted
 }
 
 // dropDuplicates는 기존 댓글이나 앞서 남긴 지적과 겹치는 지적을 뺀다.
@@ -324,35 +374,62 @@ func dropDuplicates(r policy.Rules, items []policy.Item, targets []policy.Target
 
 // validateAnalysis는 digest와 meta.json을 대조하고 지적을 GitHub의 diff로 다시 검사한다.
 // analyze가 만든 diff는 믿지 않는다.
-func validateAnalysis(a planArgs, diffPath string) (finding.Result, int, error) {
+func validateAnalysis(a planArgs, diffPath string) (finding.Result, map[string]verify.Verdict, int, error) {
 	var none finding.Result
-	files, digest, err := readArtifact(a.analysisDir, []string{"meta.json", "findings.json"}, maxFindingsBytes)
+	files, digest, err := readArtifact(a.analysisDir, []string{"meta.json", "findings.json", "verdicts.json"}, maxFindingsBytes)
 	if err != nil {
-		return none, exitInput, fmt.Errorf("분석 artifact: %w", err)
+		return none, nil, exitInput, fmt.Errorf("분석 artifact: %w", err)
 	}
 	if digest != a.digest {
-		return none, exitInput, errors.New("분석 artifact의 digest가 analyze job의 출력과 다르다")
+		return none, nil, exitInput, errors.New("분석 artifact의 digest가 analyze job의 출력과 다르다")
 	}
 	var meta contextMeta
 	if err := decodeStrict(files["meta.json"], &meta); err != nil {
-		return none, exitInput, errors.New("meta.json을 해석할 수 없다")
+		return none, nil, exitInput, errors.New("meta.json을 해석할 수 없다")
 	}
 	if meta.PR != a.pr || meta.BaseSHA != a.base || meta.HeadSHA != a.head {
-		return none, exitInput, errors.New("meta.json의 PR·커밋이 이 실행과 다르다")
+		return none, nil, exitInput, errors.New("meta.json의 PR·커밋이 이 실행과 다르다")
+	}
+	verdicts, err := decodeVerdicts(files["verdicts.json"], a.head)
+	if err != nil {
+		return none, nil, exitInput, err
 	}
 	diffData, code, err := readLimited(diffPath, maxDiffBytes)
 	if err != nil {
-		return none, code, err
+		return none, nil, code, err
 	}
 	d, err := finding.ParseDiff(bytes.NewReader(diffData))
 	if err != nil {
-		return none, exitInput, errors.New("pr.diff를 해석할 수 없다")
+		return none, nil, exitInput, errors.New("pr.diff를 해석할 수 없다")
 	}
 	f, err := finding.DecodeFile(bytes.NewReader(files["findings.json"]))
 	if err != nil {
-		return none, exitInput, errors.New("findings.json을 해석할 수 없다")
+		return none, nil, exitInput, errors.New("findings.json을 해석할 수 없다")
 	}
-	return finding.Validate(d, f), exitOK, nil
+	return finding.Validate(d, f), verdicts, exitOK, nil
+}
+
+// decodeVerdicts는 verdicts.json을 id별 판정으로 읽는다. 지적 하나에 판정이 둘이면 거부한다.
+// 여러 판정을 합치거나 표를 세지 않는다.
+func decodeVerdicts(data []byte, head string) (map[string]verify.Verdict, error) {
+	var file verdictsFile
+	if err := decodeStrict(data, &file); err != nil || file.Version != 1 {
+		return nil, errors.New("verdicts.json을 해석할 수 없다")
+	}
+	if file.HeadSHA != head {
+		return nil, errors.New("verdicts.json의 커밋이 이 실행과 다르다")
+	}
+	out := make(map[string]verify.Verdict, len(file.Verdicts))
+	for _, v := range file.Verdicts {
+		if !slices.Contains(verify.Grades, v.Grade) {
+			return nil, errors.New("verdicts.json에 모르는 등급이 있다")
+		}
+		if _, dup := out[v.ID]; dup {
+			return nil, errors.New("verdicts.json에 같은 id가 둘이다")
+		}
+		out[v.ID] = v
+	}
+	return out, nil
 }
 
 func readAPI(dir, name string, v any) (int, error) {
@@ -486,6 +563,9 @@ func commentBody(it policy.Item) string {
 	label, lead := string(it.Severity), ""
 	if it.Form == policy.Question {
 		label, lead = "질문", questionLead+"\n\n"
+		if it.Grade == verify.Unverified {
+			lead = unverifiedLead + "\n\n"
+		}
 	}
 	lines := make([]string, len(it.EvidenceLines))
 	for i, n := range it.EvidenceLines {
@@ -493,6 +573,7 @@ func commentBody(it policy.Item) string {
 	}
 	body := fmt.Sprintf("<!-- reviewbot:finding id=%s -->\n**[%s] %s** (확신 %.2f)\n\n%s%s\n%s\n%s\n\n근거 줄: %s",
 		it.ID, label, it.Category, it.Confidence, lead, bodyStart, it.Body, bodyEnd, strings.Join(lines, ", "))
+	body += "\n확인: " + gradeNames[it.Grade]
 	if it.Counterexample != "" {
 		body += "\n반례: " + it.Counterexample
 	}
@@ -504,8 +585,15 @@ func summary(r planResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "### reviewbot\n\n- action: `%s`\n- reason: `%s`\n- post: %t\n- already_posted: %t\n- accepted: %d\n- questions: %d\n",
 		r.Action, r.Reason, r.Post, r.AlreadyPosted, r.Accepted, r.Questions)
-	if n := r.Withheld[policy.ReasonDuplicate]; n > 0 {
-		fmt.Fprintf(&b, "- withheld `%s`: %d\n", policy.ReasonDuplicate, n)
+	for _, reason := range []string{policy.ReasonDuplicate, policy.ReasonRefutedByTest} {
+		if n := r.Withheld[reason]; n > 0 {
+			fmt.Fprintf(&b, "- withheld `%s`: %d\n", reason, n)
+		}
+	}
+	for _, g := range verify.Grades {
+		if n := r.Grades[g]; n > 0 {
+			fmt.Fprintf(&b, "- grade `%s`: %d\n", g, n)
+		}
 	}
 	reasons := make([]finding.Reason, 0, len(r.Rejected))
 	for reason := range r.Rejected {
