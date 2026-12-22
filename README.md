@@ -32,15 +32,18 @@
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
 | `.github/workflows/review.yml` | 재사용 리뷰 워크플로(test·analyze·publish job 분리) | 있음. 연결한 모델 제공자가 없어 analyze job은 실패 |
-| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `score` | 있음 |
+| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `score`, `sample`, `labels` | 있음 |
 | `finding/` | 지적 형식과 검사 | 있음 |
 | `model/` | 모델 호출 인터페이스, 실행 기록 형식, 테스트용 가짜. 제공자 어댑터는 계획 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span`·`record.Run` 생성과 파일 기록 | 있음 |
 | `verify/` | 검증 주장을 네 등급으로 판정 | 있음 |
-| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도, 후속 변경의 수정 신호 설정 | 있음 |
+| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도, 후속 변경의 수정 신호, 라벨 표본 설정 | 있음 |
 | `policy/` | 규칙 파일 읽기, 심각도·표현·중복 판정 | 있음 |
 | `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | `finder.md`, `verifier.md` 있음 |
 | `score/` | 반영·Outdated 계산, 머지 뒤 14일 되돌림·후속 수정 후보 | 있음 |
+| `weekly/` | ISO 주, 주간 기록 형식, 라벨 파일 검사, 라벨링 표본 | 있음 |
+| `records/` | 주간 기록(`<주>.json`) | 폴더만 있음. 만드는 명령은 계획(#17) |
+| `labels/` | 사람이 단 지적 판정 라벨(`<주>.yaml`) | 있음. 아직 라벨 파일 없음 |
 | `goldset/` | 정답 PR 세트 | 계획 |
 | `examples/caller.yml` | 호출 저장소용 진입 워크플로 예시 | 있음 |
 | `scripts/` | publish job의 PR 읽기, 워크플로 검사 | 있음 |
@@ -164,7 +167,7 @@ publish job의 `reviewbot plan --rules <폴더>`가 `rules/`를 읽어 적용한
 | 파일 | 값 |
 |---|---|
 | `rules/severity.yaml` | 경로 glob별 `max`·`min`. 위에서부터 처음 맞는 규칙 하나만 적용. `**`는 경로 조각 0개 이상 |
-| `rules/measure.yaml` | `followup.fix_titles`, `followup.fix_labels`. `score followup`이 읽는다. 규칙 판 계산에 넣지 않는다 |
+| `rules/measure.yaml` | `followup.fix_titles`, `followup.fix_labels`. `score followup`이 읽는다. `sample.seed`·`percent`·`min_per_rule`은 `sample`이 읽는다(측정 전 임시값 1, 30, 5). 규칙 판 계산에 넣지 않는다 |
 | `rules/review.yaml` | `question.confidence_below`. 확신이 이 값 미만이면 질문형(측정 전 임시값 0.7). `duplicate.similarity_at_least`. 본문 유사도가 이 값 이상이면 중복 후보(임시값 0.6). `finder`, `verifier`는 모델 호출 한도 |
 
 - 상한·하한을 적용한 값은 `severity`, 모델 원값은 `severity_raw`로 `result.json`에 함께 남는다
@@ -320,6 +323,21 @@ reviewbot score followup --repository <owner/name> --pr <번호> --merge-sha <�
 - 종료 코드: 0 채점 끝, 1 입력 해석 불가·14일 창이 안 끝남·머지 커밋이 `--ref`의 first-parent 이력에 없음·`--before`가 조상이 아님·git 실패, 2 사용법·파일 입출력(`measure.yaml` 없음 포함)
 - 한계: 다른 파일에서 고친 수정, 줄을 바꾸지 않은 회피 수정은 찾지 못한다
 
+## 라벨
+
+정밀도는 사람이 표본에 단 라벨로 계산한다. 형식과 라벨 값은 [labels/README.md](labels/README.md), 계약은 [docs/design/v0.2.md](docs/design/v0.2.md)의 #12 절이다.
+
+```sh
+reviewbot sample --week <주> --records records --rules rules --out labels/<주>.yaml
+reviewbot labels --labels labels --records records [--changed-by <GitHub 계정 종류>]
+```
+
+- `sample`: 분류(`category`)마다 `min(전체, max(min_per_rule, 올림(전체 × percent / 100)))`건을 시드 해시 순으로 고른다. 놓침 후보는 `revert`, `fix`를 전부 넣는다. `--out`이 이미 있으면 덮어쓰지 않는다
+- `labels`: 폴더의 모든 라벨 파일을 그 주의 기록과 대조하고 `라벨 파일 N개, 라벨 M건, 라벨 전 K건`을 쓴다. `M`은 라벨을 단 항목, `K`는 `label: null` 항목이다
+- 기록에 없는 PR·지적 id, 대상에 쓸 수 없는 라벨, 같은 지적의 라벨 둘, 봇 계정의 `by`, `<주>.yaml`·`README.md`가 아닌 파일 이름은 실패한다
+- `--changed-by`: 라벨 폴더를 바꾼 PR 작성자의 `user.type`. `User`나 빈 값이 아니면 실패한다. CI가 채운다
+- 종료 코드: 0 완료, 1 검사 실패(그 주의 기록 파일 없음, 이미 있는 `--out` 포함), 2 사용법·파일 입출력(라벨·기록 폴더 없음, `sample`의 기록 파일 없음 포함)
+
 ## 검증
 
 ```sh
@@ -352,6 +370,11 @@ bash scripts/lint-workflows.sh
 - 못 함: 리뷰 게시 API가 `review.json`을 받는지. 쓰기 요청을 보내지 않음
 - 못 함: 실제 PR의 리뷰 댓글과 squash 머지에 `score` 실행
 - 못 함: 머지 7일 뒤 예약 실행, 결과의 온톨로지 반영
+- 확인: `weekly`·`sample`·`labels`의 단위 테스트(지어낸 기록·라벨). 표본 id는 구현과 따로 계산한 값과 비교. CI의 라벨 검사 단계는 PR 실행으로 확인
+- 못 함: 실제 기록으로 `sample`·`labels` 실행(기록을 만드는 `collect`가 #17)
+- 못 막음: 사람 계정을 쓰는 에이전트가 단 라벨. `by`와 PR 작성자 종류로는 구분하지 못한다
+- 못 함: 손으로 더한 라벨 항목이 표본인지 확인. 검사는 기록에 있는지만 본다
+- 못 함: 비율 30%와 분류별 5건이 맞는지. 라벨에 드는 시간을 재고 사람이 조정
 - 확인: `score followup`의 단위 테스트. 고정 git 저장소로 revert·같은 줄 수정·다른 줄 수정 구분, 14일 창 경계
 - 확인: 이 저장소의 병합 PR 12건에 `FollowUps` 실행(시각만 창 뒤로 둠). squash 이력에서 오류 없이 끝남
 - 못 함: 14일이 실제로 지난 PR에 `score followup` 실행, 머지 14일 뒤 예약 실행
@@ -360,4 +383,4 @@ bash scripts/lint-workflows.sh
 - 못 함: GitHub가 `＠`를 멘션으로 처리하지 않는지, `&lt;`·`&amp;#64;`가 화면에 어떻게 보이는지. 테스트 저장소 PR 댓글로 확인해야 한다
 - 못 함: GitHub PR `.diff`와 `git diff` 출력의 차이(이름 바꿈 표기, 바이너리 줄). 테스트 데이터는 `git diff` 기준이다
 - `severity` 네 단계와 `category` 형식은 `bot-record`에 정의가 없어 이 저장소에서 정했다. 집계 전에 바꾸려면 지금 정해야 한다
-- 모델 제공자 어댑터는 구현 전이다. 놓침은 후보 탐지까지만 있고 사람 라벨과 집계는 없다
+- 모델 제공자 어댑터는 구현 전이다. 놓침은 후보 탐지와 사람 라벨 형식까지만 있고 집계는 없다

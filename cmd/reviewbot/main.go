@@ -28,7 +28,7 @@ const (
 )
 
 const usage = `사용법: reviewbot validate --diff <파일> --findings <파일> [--out <파일>]
-` + recordUsage + "\n" + contextUsage + "\n" + planUsage + "\n" + scoreUsage + "\n" + analyzeUsage + "\n" + verifyUsage
+` + recordUsage + "\n" + contextUsage + "\n" + planUsage + "\n" + scoreUsage + "\n" + analyzeUsage + "\n" + verifyUsage + "\n" + labelsUsage
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -51,6 +51,10 @@ func run(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 			return runVerify(args[1:], newClient, stderr)
 		case "plan":
 			return runPlan(args[1:], stderr)
+		case "sample":
+			return runSample(args[1:], stderr)
+		case "labels":
+			return runLabels(args[1:], stdout, stderr)
 		}
 	}
 	say(stderr, usage)
