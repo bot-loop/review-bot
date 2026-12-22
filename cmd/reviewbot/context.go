@@ -155,13 +155,30 @@ type gitRepo string
 
 // run은 git을 실행해 stdout을 돌려준다. git의 stderr에는 PR이 정한 글이 섞일 수 있어 옮기지 않는다.
 func (r gitRepo) run(args ...string) ([]byte, error) {
+	out, code, err := r.runStatus(args...)
+	if err != nil {
+		return nil, err
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("git 실행 실패: 종료 코드 %d", code)
+	}
+	return out, nil
+}
+
+// runStatus는 run과 같지만 0이 아닌 종료 코드를 오류 대신 돌려준다. err는 git을 실행하지 못했거나
+// 신호로 끝난 경우다. 종료 코드로 답하는 명령(merge-base --is-ancestor, merge-tree)에 쓴다.
+func (r gitRepo) runStatus(args ...string) ([]byte, int, error) {
 	cmd := osexec.Command("git", append([]string{"-C", string(r)}, args...)...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git 실행 실패: %w", err)
+		var exit *osexec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() > 0 {
+			return out.Bytes(), exit.ExitCode(), nil
+		}
+		return nil, 0, fmt.Errorf("git 실행 실패: %w", err)
 	}
-	return out.Bytes(), nil
+	return out.Bytes(), 0, nil
 }
 
 // diff는 base...head의 unified diff와 바뀐 경로 목록이다.

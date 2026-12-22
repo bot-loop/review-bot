@@ -29,7 +29,17 @@ type Rules struct {
 	similarityAtLeast float64
 	finder            Finder
 	verifier          Verifier
+	audience          Audience
+	maxRunsPerPR      int
 }
+
+// Audience는 지적을 먼저 보여 줄 대상이다.
+type Audience string
+
+const (
+	AudienceAuthor   Audience = "author"   // 작성자용 실행 요약
+	AudienceEveryone Audience = "everyone" // PR 리뷰와 줄 댓글
+)
 
 // Finder는 지적 모델 호출의 한도다.
 type Finder struct {
@@ -80,6 +90,12 @@ type reviewDoc struct {
 		MaxOutputTokens *int `yaml:"max_output_tokens"`
 		TimeoutSeconds  *int `yaml:"timeout_seconds"`
 	} `yaml:"verifier"`
+	Publish *struct {
+		Audience *Audience `yaml:"audience"`
+	} `yaml:"publish"`
+	Rerun *struct {
+		MaxRunsPerPR *int `yaml:"max_runs_per_pr"`
+	} `yaml:"rerun"`
 }
 
 // maxTimeoutSeconds는 모델 호출 시간 제한의 상한이다.
@@ -116,6 +132,12 @@ func Load(dir string) (Rules, error) {
 	if r.verifier, err = verifierLimits(rev); err != nil {
 		return none, fmt.Errorf("%s: %w", reviewFile, err)
 	}
+	if r.audience, err = publishAudience(rev); err != nil {
+		return none, fmt.Errorf("%s: %w", reviewFile, err)
+	}
+	if r.maxRunsPerPR, err = maxRunsPerPR(rev); err != nil {
+		return none, fmt.Errorf("%s: %w", reviewFile, err)
+	}
 	sum := sha256.Sum256([]byte(string(sevData) + "\x00" + string(revData)))
 	r.version = hex.EncodeToString(sum[:])[:12]
 	return r, nil
@@ -129,6 +151,12 @@ func (r Rules) Finder() Finder { return r.finder }
 
 // Verifier는 검증 모델의 한도다.
 func (r Rules) Verifier() Verifier { return r.verifier }
+
+// Audience는 지적의 표시 대상이다.
+func (r Rules) Audience() Audience { return r.audience }
+
+// MaxRunsPerPR은 PR 하나에서 모델 단계까지 가는 실행의 상한이다.
+func (r Rules) MaxRunsPerPR() int { return r.maxRunsPerPR }
 
 func loadFile(dir, name string, v any) ([]byte, error) {
 	data, err := os.ReadFile(filepath.Join(dir, name))
@@ -248,6 +276,30 @@ func verifierLimits(doc reviewDoc) (Verifier, error) {
 	}
 	if v.MaxFindings < 1 || v.MaxFileBytes < 1 || v.MaxOutputTokens < 1 || v.TimeoutSeconds < 1 || v.TimeoutSeconds > maxTimeoutSeconds {
 		return Verifier{}, fmt.Errorf("verifier의 값은 1 이상이고 timeout_seconds는 %d 이하여야 한다", maxTimeoutSeconds)
+	}
+	return v, nil
+}
+
+// publishAudience는 checkVersion을 지난 문서에서 표시 대상을 읽는다.
+func publishAudience(doc reviewDoc) (Audience, error) {
+	if doc.Publish == nil || doc.Publish.Audience == nil {
+		return "", errors.New("publish.audience가 없다")
+	}
+	v := *doc.Publish.Audience
+	if v != AudienceAuthor && v != AudienceEveryone {
+		return "", fmt.Errorf("publish.audience는 %s나 %s여야 한다", AudienceAuthor, AudienceEveryone)
+	}
+	return v, nil
+}
+
+// maxRunsPerPR은 checkVersion을 지난 문서에서 재리뷰 상한을 읽는다.
+func maxRunsPerPR(doc reviewDoc) (int, error) {
+	if doc.Rerun == nil || doc.Rerun.MaxRunsPerPR == nil {
+		return 0, errors.New("rerun.max_runs_per_pr이 없다")
+	}
+	v := *doc.Rerun.MaxRunsPerPR
+	if v < 1 {
+		return 0, errors.New("rerun.max_runs_per_pr은 1 이상이어야 한다")
 	}
 	return v, nil
 }

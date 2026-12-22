@@ -13,3 +13,7 @@ verifier:
   max_file_bytes: 262144
   max_output_tokens: 4000
   timeout_seconds: 480
+publish:
+  audience: author
+rerun:
+  max_runs_per_pr: 5
