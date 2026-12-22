@@ -1,0 +1,6 @@
+version: 1
+repository: example/repo
+base_sha: 0000000000000000000000000000000000000001
+head_sha: 0000000000000000000000000000000000000002
+origin: synthetic        # 지어낸 예시
+license: Apache-2.0

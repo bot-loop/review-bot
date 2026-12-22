@@ -318,3 +318,64 @@ func TestRecordVerdictCounts(t *testing.T) {
 		}
 	}
 }
+
+func TestEvalRunRecord(t *testing.T) {
+	cost := 0.5
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	call := model.Run{
+		Version: 1, Stage: "finder", Status: "success", Provider: "anthropic", RequestModel: "m", ResponseModel: "m-1",
+		PromptVersion: "p1", RuleVersion: "r1", StartedAt: start, EndedAt: start.Add(time.Second),
+		Calls: 1, InputTokens: 11, OutputTokens: 7, CostUSD: &cost,
+	}
+	// PR 번호와 trigger는 호출 쪽 값을 쓰지 않는다.
+	base := Run{BotVersion: "0123abc", DataScope: "internal", Repository: "example/repo", ReviewSHA: "deadbeef",
+		PRNumber: 7, Trigger: "bot"}
+	run, err := EvalRun(base, "nil-response", call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "runs.jsonl")
+	if err := Append(path, run); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := record.DecodeRun(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := got.Validate([]string{"anthropic"}); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]any{
+		record.TaskKey: "goldset/nil-response", record.ReviewSHA: "deadbeef", record.ExpectedSource: "human",
+		record.Trigger: "human", record.ExecutionStatus: "success", record.ProviderName: "anthropic",
+		record.LatencyMs: int64(1000), record.InputTokens: int64(11), record.CostUSD: 0.5, record.PRNumber: nil,
+	} {
+		if got.Attrs[k] != want {
+			t.Errorf("%s = %v, want %v", k, got.Attrs[k], want)
+		}
+	}
+	if len(got.Steps) != 1 || got.Steps[0].Kind() != record.StepModel || got.Steps[0].Attrs[record.ResponseModel] != "m-1" {
+		t.Errorf("steps = %+v", got.Steps)
+	}
+
+	for name, mutate := range map[string]func(*Run, *model.Run){
+		"not_called":    func(_ *Run, c *model.Run) { c.Calls = 0 },
+		"no_repository": func(r *Run, _ *model.Run) { r.Repository = "" },
+		"no_rules":      func(_ *Run, c *model.Run) { c.RuleVersion = "" },
+		// bot-record의 Validate만 거르는 값이다.
+		"bad_status": func(_ *Run, c *model.Run) { c.Status = "done" },
+		"no_version": func(r *Run, _ *model.Run) { r.BotVersion = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, c := base, call
+			mutate(&r, &c)
+			if _, err := EvalRun(r, "nil-response", c); err == nil {
+				t.Error("기록이 만들어졌다")
+			}
+		})
+	}
+}

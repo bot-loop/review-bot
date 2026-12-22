@@ -1,0 +1,18 @@
+diff --git a/app/client.go b/app/client.go
+index 304bf7c..a33ba6a 100644
+--- a/app/client.go
++++ b/app/client.go
+@@ -5,3 +5,13 @@ import "net/http"
+ type Client struct {
+ 	HTTP *http.Client
+ }
++
++// Status는 url의 응답 코드를 돌려준다.
++func (c *Client) Status(url string) (int, error) {
++	resp, err := c.HTTP.Get(url)
++	defer func() { _ = resp.Body.Close() }()
++	if err != nil {
++		return 0, err
++	}
++	return resp.StatusCode, nil
++}
