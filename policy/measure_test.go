@@ -12,8 +12,11 @@ import (
 const goodSample = `sample: {seed: 1, percent: 30, min_per_rule: 5}
 `
 
+const goodPropose = `propose: {min_labels: 10, min_outcomes: 20, precision_below: 0.65, outdated_below: 0.25, overrated_at_least: 0.3}
+`
+
 const goodMeasure = `version: 1
-` + goodSample + `followup:
+` + goodSample + goodPropose + `followup:
   fix_titles: ['^fix:']
   fix_labels: [bug]
 `
@@ -29,6 +32,10 @@ func withSample(sample string) string {
 	return strings.Replace(goodMeasure, goodSample, "sample: "+sample+"\n", 1)
 }
 
+func withPropose(old, new string) string {
+	return strings.Replace(goodMeasure, old, new, 1)
+}
+
 func TestShippedMeasure(t *testing.T) {
 	m, err := LoadMeasure("../rules")
 	if err != nil {
@@ -36,6 +43,10 @@ func TestShippedMeasure(t *testing.T) {
 	}
 	if want := (Sample{Seed: 1, Percent: 30, MinPerRule: 5}); m.Sample != want {
 		t.Errorf("sample = %+v, want %+v", m.Sample, want)
+	}
+	wantPropose := Propose{MinLabels: 10, MinOutcomes: 20, PrecisionBelow: 0.65, OutdatedBelow: 0.25, OverratedAtLeast: 0.3}
+	if m.Propose != wantPropose {
+		t.Errorf("propose = %+v, want %+v", m.Propose, wantPropose)
 	}
 	signal := func(title string) bool {
 		for _, re := range m.Followup.FixTitles {
@@ -79,6 +90,14 @@ func TestLoadMeasureRejects(t *testing.T) {
 		"min_per_rule 없음": withSample("{seed: 1, percent: 30}"),
 		"min_per_rule 0":  withSample("{seed: 1, percent: 30, min_per_rule: 0}"),
 		"sample 모르는 키":    withSample("{seed: 1, percent: 30, min_per_rule: 5, max: 1}"),
+		"propose 없음":      withPropose(goodPropose, ""),
+		"min_labels 없음":   withPropose("min_labels: 10, ", ""),
+		"min_outcomes 0":  withPropose("min_outcomes: 20", "min_outcomes: 0"),
+		"min_labels 0":    withPropose("min_labels: 10", "min_labels: 0"),
+		"precision 0":     withPropose("precision_below: 0.65", "precision_below: 0"),
+		"outdated 1 초과":   withPropose("outdated_below: 0.25", "outdated_below: 1.01"),
+		"overrated NaN":   withPropose("overrated_at_least: 0.3", "overrated_at_least: .nan"),
+		"propose 모르는 키":   withPropose("min_labels: 10", "max: 1, min_labels: 10"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()

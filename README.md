@@ -31,24 +31,25 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
+| `.github/workflows/weekly.yml` | 주간 개선 PR 워크플로 | 있음. 기록이 없어 지금은 `no_records` |
 | `.github/workflows/review.yml` | 재사용 리뷰 워크플로(test·analyze·publish job 분리) | 있음. 연결한 모델 제공자가 없어 analyze job은 실패 |
-| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `score`, `collect`, `sample`, `labels`, `report`, `eval` | 있음 |
+| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `score`, `collect`, `sample`, `labels`, `report`, `propose`, `eval` | 있음 |
 | `finding/` | 지적 형식과 검사 | 있음 |
 | `model/` | 모델 호출 인터페이스, 실행 기록 형식, 테스트용 가짜. 제공자 어댑터는 계획 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span`·`record.Run` 생성과 파일 기록 | 있음 |
 | `verify/` | 검증 주장을 네 등급으로 판정 | 있음 |
-| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도, 후속 변경의 수정 신호, 라벨 표본 설정 | 있음 |
+| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도, 후속 변경의 수정 신호, 라벨 표본 설정, 개선안 문턱 | 있음 |
 | `policy/` | 규칙 파일 읽기, 심각도·표현·중복 판정 | 있음 |
 | `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | `finder.md`, `verifier.md` 있음 |
 | `score/` | 반영·Outdated 계산, 머지 뒤 14일 되돌림·후속 수정 후보 | 있음 |
-| `weekly/` | ISO 주, 주간 기록 형식, 라벨 파일 검사, 라벨링 표본, 주간 보고 집계 | 있음 |
+| `weekly/` | ISO 주, 주간 기록 형식, 라벨 파일 검사, 라벨링 표본, 주간 보고 집계, 개선안 판정, 거절 기록 | 있음 |
 | `records/` | 주간 기록(`<주>.json`) | 폴더만 있음. `collect`가 만든다. 아직 기록 파일 없음 |
 | `labels/` | 사람이 단 지적 판정 라벨(`<주>.yaml`) | 있음. 아직 라벨 파일 없음 |
 | `eval/` | 정답 사례 읽기, 지적 대조, 짝 비교 | 있음 |
 | `goldset/` | 정답 PR 세트 | 형식 설명만 있음. 사례는 사람이 확정해 추가(#14) |
 | `examples/caller.yml` | 호출 저장소용 진입 워크플로 예시 | 있음 |
-| `scripts/` | publish job의 PR 읽기, 주간 기록용 PR 읽기, 워크플로 검사 | 있음 |
-| `docs/` | 설계 메모, 측정 결과 | `design/`, `reports/`(순서와 지표 설명만. 아직 보고 없음) |
+| `scripts/` | publish job의 PR 읽기, 주간 기록용 PR 읽기, 개선 PR 열기, 워크플로 검사 | 있음 |
+| `docs/` | 설계 메모, 측정 결과 | `design/`, `reports/`(순서와 지표 설명만. 아직 보고 없음), `proposals/`(채택·거절 순서와 거절 기록), `eval/`(회귀 결과를 올리는 방법. 아직 결과 없음) |
 
 ## 권한 경계
 
@@ -354,6 +355,28 @@ reviewbot report --week <주> --records records --labels labels --out docs/repor
 - `report`: 반영과 확정된 놓침을 심각도별로 같은 표에 둔다. 라벨 파일이 없어도 만든다. 같은 입력이면 같은 바이트다
 - 종료 코드: 0 완료, 1 입력 해석 불가·끝나지 않은 주·채점 실패, 2 사용법·파일 입출력(`collect`의 입력 파일 없음, `report`의 기록 파일 없음 포함)
 
+## 개선 PR
+
+`weekly` 워크플로가 월요일마다 두 주(14일)의 기록과 라벨로 분류별 값을 계산하고, 문턱에 미달한 분류가 있으면 `docs/proposals/<주>.md` 하나를 더하는 PR을 연다. 계약은 [v0.2.md](docs/design/v0.2.md)의 #15 절이다.
+
+```sh
+reviewbot propose --week <주> --records records --labels labels \
+  --rejected docs/proposals/rejected.yaml --eval docs/eval --rules rules --out <새 폴더>
+```
+
+| 값 | 문턱(`rules/measure.yaml`) | 최소 분모 | 제안 |
+|---|---|---|---|
+| 정밀도 | 65% 미만 | 라벨 10 | 비활성화 |
+| 줄 변경률(머지 전 반영이나 7일 Outdated) | 25% 미만 | 판정 20 | 비활성화 |
+| 등급 과대율 | 30% 이상 | 라벨 10 | 심각도 상한 |
+
+- 제안만 한다. `rules/`는 바꾸지 않는다
+- 거절한 안은 [docs/proposals/rejected.yaml](docs/proposals/rejected.yaml)에 남기면 다시 올리지 않는다. 순서는 [docs/proposals/README.md](docs/proposals/README.md)
+- 회귀 결과는 [docs/eval/](docs/eval/README.md)의 가장 최근 파일을 PR 본문에 붙인다
+- 열린 개선 PR이 있으면 새로 열지 않는다
+- 저장소 설정 「Allow GitHub Actions to create and approve pull requests」가 필요하다. 지금은 꺼져 있다
+- 종료 코드: 0 완료(제안 없음 포함), 1 입력 형식 오류·창이 안 끝난 주, 2 사용법·파일 입출력(거절 파일 없음 포함)
+
 ## 평가
 
 모델·프롬프트 교체 전후를 정답 PR 세트에서 짝지어 비교한다. 사례와 설정 파일 형식은 [goldset/README.md](goldset/README.md), 계약은 [v0.2.md](docs/design/v0.2.md)의 #13 절이다.
@@ -423,3 +446,7 @@ bash scripts/lint-workflows.sh
 - 못 함: 검증 모델까지 포함한 비교. `eval`은 지적 단계만 비교한다
 - 못 함: 사례의 라이선스 표기가 맞는지. 사람이 확인한다
 - 모델 제공자 어댑터는 구현 전이다. 놓침은 후보 탐지, 사람 라벨, 주간 보고의 집계까지 있다
+- 확인: `propose`, `weekly.yml`, `open-proposal.sh`의 단위 테스트(지어낸 기록·라벨, 가짜 `gh`), 안전장치를 하나씩 빼면 해당 테스트가 실패함, actionlint(shellcheck 포함)·zizmor 1.33.1
+- 못 함: `weekly` 워크플로의 GitHub 실행, `open-proposal.sh`의 실제 GitHub 실행, 실제 개선 PR. 라벨이 쌓이고(#4, #9) 저장소 설정을 켜야 함
+- 못 함: 개선안 문턱이 맞는지. 근거 글의 값이고 대상 코드가 다름
+- 못 함: 여러 분류가 한꺼번에 제안돼 본문이 GitHub PR 본문 한도를 넘는 경우. 넘으면 PR 생성이 실패하고 브랜치를 지움
