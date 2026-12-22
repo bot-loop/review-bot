@@ -5,7 +5,6 @@ import (
 	"sort"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // 검사 한도.
@@ -161,7 +160,7 @@ func checkPosition(d Diff, path string, start, end int) []Reason {
 
 // validPath는 저장소 안 상대 경로만 통과시킨다.
 func validPath(p string) bool {
-	if len(p) > maxPathBytes || strings.HasPrefix(p, "/") || strings.Contains(p, `\`) || !utf8.ValidString(p) {
+	if len(p) > maxPathBytes || strings.HasPrefix(p, "/") || strings.Contains(p, `\`) {
 		return false
 	}
 	for _, r := range p {

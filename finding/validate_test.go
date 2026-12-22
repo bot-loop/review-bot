@@ -262,15 +262,18 @@ func TestValidateDuplicate(t *testing.T) {
 	d := loadBasicDiff(t)
 	same := rawFinding(t, nil)
 	reworded := rawFinding(t, func(m map[string]any) { m["body"] = "  호출하는   쪽 확인이 빠졌다. " })
+	// 무력화 뒤 본문이 같으면 같은 지적이다(id는 무력화한 본문으로 만든다).
+	mentionA := rawFinding(t, func(m map[string]any) { m["body"] = "@octocat 확인" })
+	mentionB := rawFinding(t, func(m map[string]any) { m["body"] = "＠octocat 확인" })
 	otherLine := rawFinding(t, func(m map[string]any) { m["start_line"], m["end_line"] = 3, 5 })
-	res := Validate(d, File{Findings: []json.RawMessage{same, same, reworded, otherLine}})
-	if len(res.Accepted) != 2 {
+	res := Validate(d, File{Findings: []json.RawMessage{same, same, reworded, otherLine, mentionA, mentionB}})
+	if len(res.Accepted) != 3 {
 		t.Fatalf("accepted = %d: %+v", len(res.Accepted), res)
 	}
-	if len(res.Rejected) != 2 {
+	if len(res.Rejected) != 3 {
 		t.Fatalf("rejected = %+v", res.Rejected)
 	}
-	for i, wantIdx := range []int{1, 2} {
+	for i, wantIdx := range []int{1, 2, 5} {
 		r := res.Rejected[i]
 		if r.Index != wantIdx || !reflect.DeepEqual(r.Reasons, []Reason{ReasonDuplicateID}) {
 			t.Errorf("rejected[%d] = %+v", i, r)

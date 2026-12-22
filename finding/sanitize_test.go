@@ -50,6 +50,7 @@ var sanitizeCases = []struct {
 	{"참조 정의가 다음 줄에", "[x]:\n//e.x\n[x]", "[x]", []string{"link"}},
 	{"짝이 안 맞는 이미지", "![[x](y)a](z)", "[이미지 제거: [x]a］(z)", []string{"image", "link"}},
 	{"이미지 뒤 링크", "![x](u)(v)", "이미지 제거: x", []string{"image", "link"}},
+	{"URL 치환이 만든 링크 문법", "]http://e.x", "］[링크 제거]", []string{"link"}},
 	{"그대로", "nil 검사 빠짐", "nil 검사 빠짐", nil},
 	{"빈 문자열", "", "", nil},
 	{"전각 골뱅이는 그대로", "＠octocat", "＠octocat", nil},

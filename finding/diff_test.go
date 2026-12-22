@@ -196,3 +196,22 @@ func TestParseDiffDeletedFileHeaderOnly(t *testing.T) {
 		t.Errorf("%+v", d)
 	}
 }
+
+func TestParseDiffDeletedWithoutModeLine(t *testing.T) {
+	// deleted file mode 줄이 없어도 +++ /dev/null이면 삭제 파일이다.
+	d := parse(t, "diff --git a/x.go b/x.go\n--- a/x.go\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n")
+	if len(d) != 0 {
+		t.Errorf("%+v", d)
+	}
+}
+
+func TestParseDiffPureRename(t *testing.T) {
+	// 내용이 안 바뀐 이름 바꿈은 hunk가 없다. 새 경로로 등록돼야 한다.
+	d := parse(t, "diff --git a/old.go b/new.go\nsimilarity index 100%\nrename from old.go\nrename to new.go\n")
+	if got := d["new.go"]; got == nil || len(got.Hunks) != 0 {
+		t.Errorf("%+v", d)
+	}
+	if d["old.go"] != nil {
+		t.Errorf("옛 경로가 등록됐다: %+v", d)
+	}
+}
