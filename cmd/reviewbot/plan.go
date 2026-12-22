@@ -68,7 +68,8 @@ type planResult struct {
 	Result        bool                   `json:"result"` // result.json을 만들었는지
 	AlreadyPosted bool                   `json:"already_posted"`
 	Accepted      int                    `json:"accepted"`
-	Questions     int                    `json:"questions"` // accepted 중 질문형
+	Questions     int                    `json:"questions"`          // accepted 중 질문형
+	Withheld      map[string]int         `json:"withheld,omitempty"` // 이유별로 뺀 지적 수
 	Rejected      map[finding.Reason]int `json:"rejected"`
 }
 
@@ -78,7 +79,7 @@ type findingResult struct {
 	ReviewSHA   string             `json:"review_sha"`
 	RuleVersion string             `json:"rule_version"`
 	Accepted    []policy.Item      `json:"accepted"`
-	Withheld    []struct{}         `json:"withheld"` // 규칙으로 뺀 지적. 아직 빼는 규칙이 없어 늘 비어 있다
+	Withheld    []policy.Withheld  `json:"withheld"` // 규칙으로 뺀 지적
 	Rejected    []finding.Rejected `json:"rejected"`
 }
 
@@ -218,6 +219,10 @@ func decide(a planArgs) (res planResult, rv review, judged findingResult, code i
 		return res, rv, judged, code, err
 	}
 	reviews := slices.Concat(reviewPages...)
+	var commentPages [][]apiComment
+	if code, err = readAPI(a.prDir, "comments.json", &commentPages); err != nil {
+		return res, rv, judged, code, err
+	}
 
 	diffPath := filepath.Join(a.prDir, "pr.diff")
 	_, diffErr := os.Stat(diffPath)
@@ -260,17 +265,25 @@ func decide(a planArgs) (res planResult, rv review, judged findingResult, code i
 	}
 	items := make([]policy.Item, 0, len(result.Accepted))
 	for _, f := range result.Accepted {
-		it := a.rules.Apply(f)
+		items = append(items, a.rules.Apply(f))
+	}
+	sortItems(items)
+	items, withheld := dropDuplicates(a.rules, items, commentTargets(slices.Concat(commentPages...), a.head))
+	for _, w := range withheld {
+		if res.Withheld == nil {
+			res.Withheld = map[string]int{}
+		}
+		res.Withheld[w.Reason]++
+	}
+	for _, it := range items {
 		if it.Form == policy.Question {
 			res.Questions++
 		}
-		items = append(items, it)
 	}
-	sortItems(items)
 	res.Accepted, res.Result = len(items), true
 	judged = findingResult{
 		Version: 1, ReviewSHA: a.head, RuleVersion: a.rules.Version(),
-		Accepted: items, Withheld: []struct{}{}, Rejected: result.Rejected,
+		Accepted: items, Withheld: withheld, Rejected: result.Rejected,
 	}
 	if len(items) == 0 {
 		res.Reason = reasonNoFindings
@@ -281,10 +294,32 @@ func decide(a planArgs) (res planResult, rv review, judged findingResult, code i
 	if res.Questions > 0 {
 		count += fmt.Sprintf("(질문 %d건 포함)", res.Questions)
 	}
+	if n := res.Withheld[policy.ReasonDuplicate]; n > 0 {
+		count += fmt.Sprintf(". 제외: 중복 %d건", n)
+	}
 	rv.Body = marker(actionFindings, a.head) + "\n" + count
 	rv.Comments = comments(items)
 	markPosted(&res, reviews, marker(res.Action, a.head))
 	return res, rv, judged, exitOK, nil
+}
+
+// dropDuplicates는 기존 댓글이나 앞서 남긴 지적과 겹치는 지적을 뺀다.
+// items가 표시 순서라 한 실행 안에서는 앞의 것이 남는다.
+func dropDuplicates(r policy.Rules, items []policy.Item, targets []policy.Target) ([]policy.Item, []policy.Withheld) {
+	kept, withheld := []policy.Item{}, []policy.Withheld{}
+	for _, it := range items {
+		if ref, similarity, dup := r.DuplicateOf(it, targets); dup {
+			withheld = append(withheld, policy.Withheld{
+				Item: it, Reason: policy.ReasonDuplicate, DuplicateOf: ref, Similarity: similarity,
+			})
+			continue
+		}
+		kept = append(kept, it)
+		targets = append(targets, policy.Target{
+			Ref: "finding:" + it.ID, Path: it.Path, Start: it.StartLine, End: it.EndLine, Body: it.Body,
+		})
+	}
+	return kept, withheld
 }
 
 // validateAnalysis는 digest와 meta.json을 대조하고 지적을 GitHub의 diff로 다시 검사한다.
@@ -469,6 +504,9 @@ func summary(r planResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "### reviewbot\n\n- action: `%s`\n- reason: `%s`\n- post: %t\n- already_posted: %t\n- accepted: %d\n- questions: %d\n",
 		r.Action, r.Reason, r.Post, r.AlreadyPosted, r.Accepted, r.Questions)
+	if n := r.Withheld[policy.ReasonDuplicate]; n > 0 {
+		fmt.Fprintf(&b, "- withheld `%s`: %d\n", policy.ReasonDuplicate, n)
+	}
 	reasons := make([]finding.Reason, 0, len(r.Rejected))
 	for reason := range r.Rejected {
 		reasons = append(reasons, reason)
