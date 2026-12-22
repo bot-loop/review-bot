@@ -106,7 +106,8 @@ func TestGateBaseMergeOnly(t *testing.T) {
 	})
 	t.Run("diff3_config", func(t *testing.T) {
 		c := conflictCase(t)
-		head := c.merge(map[string]string{"f.txt": mergeMain})
+		// diff3 모양이면 p1 쪽에 공통 조상 줄이 섞인다.
+		head := c.merge(map[string]string{"f.txt": mergeFeature})
 		c.git("config", "merge.conflictStyle", "diff3")
 		c.expectSkip(head)
 	})
@@ -162,7 +163,8 @@ func TestGateBaseMergeWithChange(t *testing.T) {
 		"separator_in_side": func(t *testing.T) (mergeCase, string) {
 			c := newMergeCase(t, map[string]string{"f.txt": mergeStart},
 				map[string]string{"f.txt": "a\ntitle\n=======\nc\n"}, map[string]string{"f.txt": mergeMain})
-			return c, c.merge(map[string]string{"f.txt": "a\ntitle\n=======\nc\n"})
+			// 첫 =======를 경계로 읽으면 p1 쪽과 같아 보이지만 실제로는 줄 하나를 지운 결과다.
+			return c, c.merge(map[string]string{"f.txt": "a\ntitle\nc\n"})
 		},
 		"p2_outside_base": func(t *testing.T) (mergeCase, string) {
 			c := conflictCase(t)
