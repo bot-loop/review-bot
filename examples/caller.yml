@@ -1,0 +1,29 @@
+# 호출 저장소용 진입 워크플로 예시. .github/workflows/ 아래에 복사해 씀.
+# uses의 0 40개는 형식만 맞는 자리표시 값이라 그대로 실행하면 실패함. 이 저장소 main의 커밋 SHA로 바꿈.
+name: review
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: ${{ !github.event.pull_request.draft }}
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: bot-loop/review-bot/.github/workflows/review.yml@0000000000000000000000000000000000000000
+    with:
+      model: example-model
+      data_scope: internal
+      confidence_threshold: 0.7
+      test_command: go test ./...
+    secrets:
+      model_api_key: ${{ secrets.REVIEW_MODEL_API_KEY }}

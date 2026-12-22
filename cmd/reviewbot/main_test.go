@@ -375,3 +375,12 @@ func TestRunScoreErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestRunContextPlanWired(t *testing.T) {
+	for _, sub := range []string{"context", "plan"} {
+		code, _, stderr := exec(t, sub)
+		if code != 2 || !strings.Contains(stderr, "reviewbot "+sub+" ") {
+			t.Errorf("%s: code=%d stderr=%q", sub, code, stderr)
+		}
+	}
+}

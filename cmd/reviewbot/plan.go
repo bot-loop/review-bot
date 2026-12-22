@@ -1,0 +1,422 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/bot-loop/review-bot/finding"
+)
+
+const planUsage = `       reviewbot plan --pr-dir <폴더> --pr <번호> --base-ref <브랜치> --base <SHA> --head <SHA>
+                     --analysis-artifact <폴더> --analysis-digest <16진 64자> --threshold <0~1> --out <폴더>`
+
+const (
+	maxAPIBytes    = 100 << 20 // gh api 응답 파일 하나
+	maxListedPaths = 20
+	maxPathShown   = 200
+	// reviewEvent는 리뷰 생성 API의 event다. 승인·변경 요청을 하지 않으려고 상수로 둔다.
+	reviewEvent = "COMMENT"
+	botLogin    = "github-actions[bot]"
+)
+
+// 게시 행동.
+const (
+	actionNone        = "none"
+	actionHumanReview = "human_review"
+	actionFindings    = "findings"
+)
+
+// 판정 이유.
+const (
+	reasonClosed          = "closed"
+	reasonStale           = "stale"
+	reasonRuleFiles       = "rule_files_changed"
+	reasonFilesTruncated  = "files_truncated"
+	reasonDiffUnavailable = "diff_unavailable"
+	reasonNoAnalysis      = "no_analysis"
+	reasonNoFindings      = "no_findings"
+	reasonOK              = "ok"
+)
+
+type planArgs struct {
+	prDir, baseRef, base, head, analysisDir, digest string
+	pr                                              int
+	threshold                                       float64
+}
+
+type planResult struct {
+	Version        int                    `json:"version"`
+	Action         string                 `json:"action"`
+	Reason         string                 `json:"reason"`
+	Post           bool                   `json:"post"`
+	AlreadyPosted  bool                   `json:"already_posted"`
+	Accepted       int                    `json:"accepted"`
+	BelowThreshold int                    `json:"below_threshold"`
+	Rejected       map[finding.Reason]int `json:"rejected"`
+}
+
+// review는 리뷰 생성 API의 요청 본문이다.
+type review struct {
+	CommitID string          `json:"commit_id"`
+	Event    string          `json:"event"`
+	Body     string          `json:"body"`
+	Comments []reviewComment `json:"comments,omitempty"`
+}
+
+type reviewComment struct {
+	Path      string `json:"path"`
+	StartLine int    `json:"start_line,omitempty"`
+	StartSide string `json:"start_side,omitempty"`
+	Line      int    `json:"line"`
+	Side      string `json:"side"`
+	Body      string `json:"body"`
+}
+
+// GitHub API 응답에서 쓰는 필드만 읽는다.
+type apiPull struct {
+	State string `json:"state"`
+	Head  struct {
+		SHA string `json:"sha"`
+	} `json:"head"`
+	Base struct {
+		Ref string `json:"ref"`
+	} `json:"base"`
+	ChangedFiles *int `json:"changed_files"`
+}
+
+type apiFile struct {
+	Filename         string `json:"filename"`
+	PreviousFilename string `json:"previous_filename"`
+}
+
+type apiReview struct {
+	User struct {
+		Login string `json:"login"`
+		Type  string `json:"type"`
+	} `json:"user"`
+	Body string `json:"body"`
+}
+
+// runPlan은 게시할지, 무엇을 게시할지 정한다. 네트워크를 쓰지 않는다.
+func runPlan(args []string, stderr io.Writer) int {
+	fl := flag.NewFlagSet("plan", flag.ContinueOnError)
+	fl.SetOutput(stderr)
+	var a planArgs
+	fl.StringVar(&a.prDir, "pr-dir", "", "fetch-pr.sh 출력 폴더")
+	fl.IntVar(&a.pr, "pr", 0, "PR 번호")
+	fl.StringVar(&a.baseRef, "base-ref", "", "base 브랜치")
+	fl.StringVar(&a.base, "base", "", "기준 커밋")
+	fl.StringVar(&a.head, "head", "", "PR head 커밋")
+	fl.StringVar(&a.analysisDir, "analysis-artifact", "", "analyze job artifact 폴더")
+	fl.StringVar(&a.digest, "analysis-digest", "", "analyze job이 알려 준 artifact SHA-256")
+	fl.Float64Var(&a.threshold, "threshold", -1, "게시할 최소 확신")
+	out := fl.String("out", "", "출력 폴더")
+	if err := fl.Parse(args); err != nil {
+		say(stderr, usage)
+		return exitUsage
+	}
+	// --analysis-digest는 분석이 실패하면 빈 값으로 온다. !(0 <= t <= 1) 꼴이라 NaN도 걸린다.
+	if fl.NArg() > 0 || a.prDir == "" || a.pr < 1 || a.baseRef == "" || !shaRe.MatchString(a.base) ||
+		!shaRe.MatchString(a.head) || a.analysisDir == "" || !(a.threshold >= 0 && a.threshold <= 1) || *out == "" {
+		say(stderr, usage)
+		return exitUsage
+	}
+
+	res, rv, code, err := decide(a)
+	if err != nil {
+		say(stderr, err)
+		return code
+	}
+	files := map[string][]byte{"summary.md": []byte(summary(res))}
+	docs := map[string]any{"plan.json": res}
+	if res.Post {
+		docs["review.json"] = rv
+	}
+	for name, v := range docs {
+		if files[name], err = encodeJSON(v); err != nil {
+			say(stderr, err)
+			return exitUsage
+		}
+	}
+	if err := writeDirAtomic(*out, files); err != nil {
+		say(stderr, err)
+		return exitUsage
+	}
+	return exitOK
+}
+
+// decide는 판정 표를 위에서부터 보고 처음 맞는 줄을 고른다. 오류일 때만 code가 의미를 갖는다.
+func decide(a planArgs) (res planResult, rv review, code int, err error) {
+	res = planResult{Version: 1, Action: actionNone, Rejected: map[finding.Reason]int{}}
+	rv = review{CommitID: a.head, Event: reviewEvent}
+
+	var pull apiPull
+	if code, err = readAPI(a.prDir, "pull.json", &pull); err != nil {
+		return res, rv, code, err
+	}
+	if pull.State == "" || pull.ChangedFiles == nil {
+		return res, rv, exitInput, errors.New("pull.json에 state나 changed_files가 없다")
+	}
+	if pull.State != "open" {
+		res.Reason = reasonClosed
+		return res, rv, exitOK, nil
+	}
+	if pull.Head.SHA != a.head || pull.Base.Ref != a.baseRef {
+		res.Reason = reasonStale
+		return res, rv, exitOK, nil
+	}
+
+	var pages [][]apiFile
+	if code, err = readAPI(a.prDir, "files.json", &pages); err != nil {
+		return res, rv, code, err
+	}
+	files := slices.Concat(pages...)
+	var reviewPages [][]apiReview
+	if code, err = readAPI(a.prDir, "reviews.json", &reviewPages); err != nil {
+		return res, rv, code, err
+	}
+	reviews := slices.Concat(reviewPages...)
+
+	diffPath := filepath.Join(a.prDir, "pr.diff")
+	_, diffErr := os.Stat(diffPath)
+	if diffErr != nil && !errors.Is(diffErr, fs.ErrNotExist) {
+		return res, rv, exitUsage, diffErr
+	}
+
+	changed := changedRuleFiles(files)
+	switch {
+	case len(changed) > 0:
+		res.Action, res.Reason = actionHumanReview, reasonRuleFiles
+	case len(files) < *pull.ChangedFiles:
+		res.Action, res.Reason = actionHumanReview, reasonFilesTruncated
+	case diffErr != nil:
+		res.Action, res.Reason = actionHumanReview, reasonDiffUnavailable
+	}
+	analyzed, err := exists(a.analysisDir)
+	if err != nil {
+		return res, rv, exitUsage, err
+	}
+	if res.Action == actionHumanReview {
+		// 분석 artifact는 열지 않는다. 분석이 깨져도 사람 검토 표시는 붙는다.
+		rv.Body = humanReviewBody(a, res.Reason, changed, analyzed)
+		markPosted(&res, reviews, marker(res.Action, a.head))
+		return res, rv, exitOK, nil
+	}
+
+	if !analyzed {
+		res.Reason = reasonNoAnalysis
+		return res, rv, exitOK, nil
+	}
+	result, code, err := validateAnalysis(a, diffPath)
+	if err != nil {
+		return res, rv, code, err
+	}
+	for _, r := range result.Rejected {
+		for _, reason := range r.Reasons {
+			res.Rejected[reason]++
+		}
+	}
+	var publish []finding.Finding
+	for _, f := range result.Accepted {
+		if f.Confidence < a.threshold {
+			res.BelowThreshold++
+			continue
+		}
+		publish = append(publish, f)
+	}
+	res.Accepted = len(publish)
+	if len(publish) == 0 {
+		res.Reason = reasonNoFindings
+		return res, rv, exitOK, nil
+	}
+	res.Action, res.Reason = actionFindings, reasonOK
+	rv.Body = fmt.Sprintf("%s\n자동 리뷰 지적 %d건. 확신 문턱 미만으로 제외한 지적 %d건",
+		marker(actionFindings, a.head), res.Accepted, res.BelowThreshold)
+	rv.Comments = comments(publish)
+	markPosted(&res, reviews, marker(res.Action, a.head))
+	return res, rv, exitOK, nil
+}
+
+// validateAnalysis는 digest와 meta.json을 대조하고 지적을 GitHub의 diff로 다시 검사한다.
+// analyze가 만든 diff는 믿지 않는다.
+func validateAnalysis(a planArgs, diffPath string) (finding.Result, int, error) {
+	var none finding.Result
+	files, digest, err := readArtifact(a.analysisDir, []string{"meta.json", "findings.json"}, maxFindingsBytes)
+	if err != nil {
+		return none, exitInput, fmt.Errorf("분석 artifact: %w", err)
+	}
+	if digest != a.digest {
+		return none, exitInput, errors.New("분석 artifact의 digest가 analyze job의 출력과 다르다")
+	}
+	var meta contextMeta
+	if err := decodeStrict(files["meta.json"], &meta); err != nil {
+		return none, exitInput, errors.New("meta.json을 해석할 수 없다")
+	}
+	if meta.PR != a.pr || meta.BaseSHA != a.base || meta.HeadSHA != a.head {
+		return none, exitInput, errors.New("meta.json의 PR·커밋이 이 실행과 다르다")
+	}
+	diffData, code, err := readLimited(diffPath, maxDiffBytes)
+	if err != nil {
+		return none, code, err
+	}
+	d, err := finding.ParseDiff(bytes.NewReader(diffData))
+	if err != nil {
+		return none, exitInput, errors.New("pr.diff를 해석할 수 없다")
+	}
+	f, err := finding.DecodeFile(bytes.NewReader(files["findings.json"]))
+	if err != nil {
+		return none, exitInput, errors.New("findings.json을 해석할 수 없다")
+	}
+	return finding.Validate(d, f), exitOK, nil
+}
+
+func readAPI(dir, name string, v any) (int, error) {
+	data, code, err := readLimited(filepath.Join(dir, name), maxAPIBytes)
+	if err != nil {
+		return code, err
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return exitInput, fmt.Errorf("%s을 해석할 수 없다", name)
+	}
+	return exitOK, nil
+}
+
+func exists(p string) (bool, error) {
+	_, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// changedRuleFiles는 바뀐 규칙 파일의 경로를 정렬해 돌려준다. 이름을 바꿔 목록에서 빼는 것도 잡는다.
+func changedRuleFiles(files []apiFile) []string {
+	var out []string
+	for _, f := range files {
+		for _, p := range []string{f.Filename, f.PreviousFilename} {
+			if p != "" && isRuleFile(p) {
+				out = append(out, p)
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func marker(kind, head string) string {
+	return fmt.Sprintf("<!-- reviewbot:v1 kind=%s head=%s -->", kind, head)
+}
+
+// markPosted는 이 워크플로의 계정이 같은 표식의 리뷰를 이미 남겼는지 본다.
+// 다른 사람이 표식을 베껴 써도 게시가 막히지 않는다.
+func markPosted(res *planResult, reviews []apiReview, mark string) {
+	res.AlreadyPosted = slices.ContainsFunc(reviews, func(r apiReview) bool {
+		first, _, _ := strings.Cut(r.Body, "\n")
+		return r.User.Login == botLogin && r.User.Type == "Bot" && strings.TrimSuffix(first, "\r") == mark
+	})
+	res.Post = !res.AlreadyPosted
+}
+
+func humanReviewBody(a planArgs, reason string, changed []string, analyzed bool) string {
+	var b strings.Builder
+	b.WriteString(marker(actionHumanReview, a.head) + "\n")
+	b.WriteString("사람 검토 필요: 이 PR의 자동 리뷰 지적은 게시하지 않음\n\n")
+	why := map[string]string{
+		reasonRuleFiles:       "리뷰 규칙 파일 변경",
+		reasonFilesTruncated:  "바뀐 파일이 많아 목록 전체를 확인할 수 없음",
+		reasonDiffUnavailable: "diff가 GitHub 한도를 넘음",
+	}
+	b.WriteString("- 이유: " + why[reason])
+	if reason == reasonRuleFiles {
+		var shown []string
+		for _, p := range changed[:min(len(changed), maxListedPaths)] {
+			shown = append(shown, "`"+displayPath(p)+"`")
+		}
+		b.WriteString("\n- 바뀐 규칙 파일: " + strings.Join(shown, ", "))
+		if n := len(changed) - len(shown); n > 0 {
+			fmt.Fprintf(&b, " 외 %d개", n)
+		}
+	}
+	if analyzed {
+		fmt.Fprintf(&b, "\n- 분석에 쓴 규칙은 기준 커밋 %s의 내용. 결과는 이 실행의 artifact에 있음", a.base[:12])
+	}
+	return b.String()
+}
+
+// displayPath는 PR 작성자가 정한 경로를 코드 표시 안에 넣을 수 있게 바꾼다.
+// 긴 경로가 리뷰 본문 한도를 넘겨 게시를 막지 못하게 자른다.
+func displayPath(p string) string {
+	p = strings.Map(func(r rune) rune {
+		if r == '`' || unicode.IsControl(r) {
+			return '_'
+		}
+		return r
+	}, p)
+	if len(p) > maxPathShown {
+		cut := maxPathShown
+		for cut > 0 && !utf8.RuneStart(p[cut]) {
+			cut--
+		}
+		p = p[:cut] + "…"
+	}
+	out, _ := finding.Sanitize(p)
+	return out
+}
+
+// comments는 심각도 높은 순, 경로, 시작 줄 순서의 줄 댓글이다.
+func comments(findings []finding.Finding) []reviewComment {
+	slices.SortStableFunc(findings, func(a, b finding.Finding) int {
+		if d := b.Severity.Rank() - a.Severity.Rank(); d != 0 {
+			return d
+		}
+		if d := strings.Compare(a.Path, b.Path); d != 0 {
+			return d
+		}
+		return a.StartLine - b.StartLine
+	})
+	out := make([]reviewComment, 0, len(findings))
+	for _, f := range findings {
+		lines := make([]string, len(f.EvidenceLines))
+		for i, n := range f.EvidenceLines {
+			lines[i] = fmt.Sprint(n)
+		}
+		body := fmt.Sprintf("<!-- reviewbot:finding id=%s -->\n**[%s] %s** (확신 %.2f)\n\n%s\n\n근거 줄: %s",
+			f.ID, f.Severity, f.Category, f.Confidence, f.Body, strings.Join(lines, ", "))
+		if f.Counterexample != "" {
+			body += "\n반례: " + f.Counterexample
+		}
+		c := reviewComment{Path: f.Path, Line: f.EndLine, Side: "RIGHT", Body: body}
+		if f.StartLine != f.EndLine {
+			c.StartLine, c.StartSide = f.StartLine, "RIGHT"
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// summary는 실행 요약이다. 숫자와 코드만 담고 모델이나 PR이 쓴 글은 넣지 않는다.
+func summary(r planResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "### reviewbot\n\n- action: `%s`\n- reason: `%s`\n- post: %t\n- already_posted: %t\n- accepted: %d\n- below_threshold: %d\n",
+		r.Action, r.Reason, r.Post, r.AlreadyPosted, r.Accepted, r.BelowThreshold)
+	reasons := make([]finding.Reason, 0, len(r.Rejected))
+	for reason := range r.Rejected {
+		reasons = append(reasons, reason)
+	}
+	slices.Sort(reasons)
+	for _, reason := range reasons {
+		fmt.Fprintf(&b, "- rejected `%s`: %d\n", reason, r.Rejected[reason])
+	}
+	return b.String()
+}
