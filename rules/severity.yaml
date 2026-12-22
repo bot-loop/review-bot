@@ -1,0 +1,7 @@
+# 위에서부터 처음 맞는 규칙 하나만 적용. 측정 전 임시값
+version: 1
+rules:
+  - paths: ["**/*_test.go", "**/testdata/**"]
+    max: medium
+  - paths: ["docs/**", "**/*.md"]
+    max: low

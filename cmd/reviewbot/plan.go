@@ -16,10 +16,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/bot-loop/review-bot/finding"
+	"github.com/bot-loop/review-bot/policy"
 )
 
 const planUsage = `       reviewbot plan --pr-dir <폴더> --pr <번호> --base-ref <브랜치> --base <SHA> --head <SHA>
-                     --analysis-artifact <폴더> --analysis-digest <16진 64자> --threshold <0~1> --out <폴더>`
+                     --analysis-artifact <폴더> --analysis-digest <16진 64자> --rules <폴더> --out <폴더>`
 
 const (
 	maxAPIBytes    = 100 << 20 // gh api 응답 파일 하나
@@ -28,6 +29,10 @@ const (
 	// reviewEvent는 리뷰 생성 API의 event다. 승인·변경 요청을 하지 않으려고 상수로 둔다.
 	reviewEvent = "COMMENT"
 	botLogin    = "github-actions[bot]"
+	// 지적 댓글에서 모델이 쓴 본문을 감싸는 표식.
+	bodyStart    = "<!-- reviewbot:body -->"
+	bodyEnd      = "<!-- /reviewbot:body -->"
+	questionLead = "확신이 낮은 지적입니다. 아래 내용이 이 변경에 해당하나요?"
 )
 
 // 게시 행동.
@@ -52,18 +57,29 @@ const (
 type planArgs struct {
 	prDir, baseRef, base, head, analysisDir, digest string
 	pr                                              int
-	threshold                                       float64
+	rules                                           policy.Rules
 }
 
 type planResult struct {
-	Version        int                    `json:"version"`
-	Action         string                 `json:"action"`
-	Reason         string                 `json:"reason"`
-	Post           bool                   `json:"post"`
-	AlreadyPosted  bool                   `json:"already_posted"`
-	Accepted       int                    `json:"accepted"`
-	BelowThreshold int                    `json:"below_threshold"`
-	Rejected       map[finding.Reason]int `json:"rejected"`
+	Version       int                    `json:"version"`
+	Action        string                 `json:"action"`
+	Reason        string                 `json:"reason"`
+	Post          bool                   `json:"post"`
+	Result        bool                   `json:"result"` // result.json을 만들었는지
+	AlreadyPosted bool                   `json:"already_posted"`
+	Accepted      int                    `json:"accepted"`
+	Questions     int                    `json:"questions"` // accepted 중 질문형
+	Rejected      map[finding.Reason]int `json:"rejected"`
+}
+
+// findingResult는 result.json이다. 분석 결과를 검사했을 때만 만든다.
+type findingResult struct {
+	Version     int                `json:"version"`
+	ReviewSHA   string             `json:"review_sha"`
+	RuleVersion string             `json:"rule_version"`
+	Accepted    []policy.Item      `json:"accepted"`
+	Withheld    []struct{}         `json:"withheld"` // 규칙으로 뺀 지적. 아직 빼는 규칙이 없어 늘 비어 있다
+	Rejected    []finding.Rejected `json:"rejected"`
 }
 
 // review는 리뷰 생성 API의 요청 본문이다.
@@ -120,20 +136,32 @@ func runPlan(args []string, stderr io.Writer) int {
 	fl.StringVar(&a.head, "head", "", "PR head 커밋")
 	fl.StringVar(&a.analysisDir, "analysis-artifact", "", "analyze job artifact 폴더")
 	fl.StringVar(&a.digest, "analysis-digest", "", "analyze job이 알려 준 artifact SHA-256")
-	fl.Float64Var(&a.threshold, "threshold", -1, "게시할 최소 확신")
+	rulesDir := fl.String("rules", "", "규칙 파일 폴더")
 	out := fl.String("out", "", "출력 폴더")
 	if err := fl.Parse(args); err != nil {
 		say(stderr, usage)
 		return exitUsage
 	}
-	// --analysis-digest는 분석이 실패하면 빈 값으로 온다. !(0 <= t <= 1) 꼴이라 NaN도 걸린다.
+	// --analysis-digest는 분석이 실패하면 빈 값으로 온다.
 	if fl.NArg() > 0 || a.prDir == "" || a.pr < 1 || a.baseRef == "" || !shaRe.MatchString(a.base) ||
-		!shaRe.MatchString(a.head) || a.analysisDir == "" || !(a.threshold >= 0 && a.threshold <= 1) || *out == "" {
+		!shaRe.MatchString(a.head) || a.analysisDir == "" || *rulesDir == "" || *out == "" {
 		say(stderr, usage)
 		return exitUsage
 	}
 
-	res, rv, code, err := decide(a)
+	// 규칙은 다른 입력보다 먼저 읽는다. 규칙이 틀리면 PR 상태와 관계없이 실패한다.
+	rules, err := policy.Load(*rulesDir)
+	if err != nil {
+		say(stderr, err)
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			return exitUsage
+		}
+		return exitInput
+	}
+	a.rules = rules
+
+	res, rv, judged, code, err := decide(a)
 	if err != nil {
 		say(stderr, err)
 		return code
@@ -142,6 +170,9 @@ func runPlan(args []string, stderr io.Writer) int {
 	docs := map[string]any{"plan.json": res}
 	if res.Post {
 		docs["review.json"] = rv
+	}
+	if res.Result {
+		docs["result.json"] = judged
 	}
 	for name, v := range docs {
 		if files[name], err = encodeJSON(v); err != nil {
@@ -157,41 +188,41 @@ func runPlan(args []string, stderr io.Writer) int {
 }
 
 // decide는 판정 표를 위에서부터 보고 처음 맞는 줄을 고른다. 오류일 때만 code가 의미를 갖는다.
-func decide(a planArgs) (res planResult, rv review, code int, err error) {
+func decide(a planArgs) (res planResult, rv review, judged findingResult, code int, err error) {
 	res = planResult{Version: 1, Action: actionNone, Rejected: map[finding.Reason]int{}}
 	rv = review{CommitID: a.head, Event: reviewEvent}
 
 	var pull apiPull
 	if code, err = readAPI(a.prDir, "pull.json", &pull); err != nil {
-		return res, rv, code, err
+		return res, rv, judged, code, err
 	}
 	if pull.State == "" || pull.ChangedFiles == nil {
-		return res, rv, exitInput, errors.New("pull.json에 state나 changed_files가 없다")
+		return res, rv, judged, exitInput, errors.New("pull.json에 state나 changed_files가 없다")
 	}
 	if pull.State != "open" {
 		res.Reason = reasonClosed
-		return res, rv, exitOK, nil
+		return res, rv, judged, exitOK, nil
 	}
 	if pull.Head.SHA != a.head || pull.Base.Ref != a.baseRef {
 		res.Reason = reasonStale
-		return res, rv, exitOK, nil
+		return res, rv, judged, exitOK, nil
 	}
 
 	var pages [][]apiFile
 	if code, err = readAPI(a.prDir, "files.json", &pages); err != nil {
-		return res, rv, code, err
+		return res, rv, judged, code, err
 	}
 	files := slices.Concat(pages...)
 	var reviewPages [][]apiReview
 	if code, err = readAPI(a.prDir, "reviews.json", &reviewPages); err != nil {
-		return res, rv, code, err
+		return res, rv, judged, code, err
 	}
 	reviews := slices.Concat(reviewPages...)
 
 	diffPath := filepath.Join(a.prDir, "pr.diff")
 	_, diffErr := os.Stat(diffPath)
 	if diffErr != nil && !errors.Is(diffErr, fs.ErrNotExist) {
-		return res, rv, exitUsage, diffErr
+		return res, rv, judged, exitUsage, diffErr
 	}
 
 	changed := changedRuleFiles(files)
@@ -205,47 +236,55 @@ func decide(a planArgs) (res planResult, rv review, code int, err error) {
 	}
 	analyzed, err := exists(a.analysisDir)
 	if err != nil {
-		return res, rv, exitUsage, err
+		return res, rv, judged, exitUsage, err
 	}
 	if res.Action == actionHumanReview {
 		// 분석 artifact는 열지 않는다. 분석이 깨져도 사람 검토 표시는 붙는다.
 		rv.Body = humanReviewBody(a, res.Reason, changed, analyzed)
 		markPosted(&res, reviews, marker(res.Action, a.head))
-		return res, rv, exitOK, nil
+		return res, rv, judged, exitOK, nil
 	}
 
 	if !analyzed {
 		res.Reason = reasonNoAnalysis
-		return res, rv, exitOK, nil
+		return res, rv, judged, exitOK, nil
 	}
 	result, code, err := validateAnalysis(a, diffPath)
 	if err != nil {
-		return res, rv, code, err
+		return res, rv, judged, code, err
 	}
 	for _, r := range result.Rejected {
 		for _, reason := range r.Reasons {
 			res.Rejected[reason]++
 		}
 	}
-	var publish []finding.Finding
+	items := make([]policy.Item, 0, len(result.Accepted))
 	for _, f := range result.Accepted {
-		if f.Confidence < a.threshold {
-			res.BelowThreshold++
-			continue
+		it := a.rules.Apply(f)
+		if it.Form == policy.Question {
+			res.Questions++
 		}
-		publish = append(publish, f)
+		items = append(items, it)
 	}
-	res.Accepted = len(publish)
-	if len(publish) == 0 {
+	sortItems(items)
+	res.Accepted, res.Result = len(items), true
+	judged = findingResult{
+		Version: 1, ReviewSHA: a.head, RuleVersion: a.rules.Version(),
+		Accepted: items, Withheld: []struct{}{}, Rejected: result.Rejected,
+	}
+	if len(items) == 0 {
 		res.Reason = reasonNoFindings
-		return res, rv, exitOK, nil
+		return res, rv, judged, exitOK, nil
 	}
 	res.Action, res.Reason = actionFindings, reasonOK
-	rv.Body = fmt.Sprintf("%s\n자동 리뷰 지적 %d건. 확신 문턱 미만으로 제외한 지적 %d건",
-		marker(actionFindings, a.head), res.Accepted, res.BelowThreshold)
-	rv.Comments = comments(publish)
+	count := fmt.Sprintf("자동 리뷰 지적 %d건", res.Accepted)
+	if res.Questions > 0 {
+		count += fmt.Sprintf("(질문 %d건 포함)", res.Questions)
+	}
+	rv.Body = marker(actionFindings, a.head) + "\n" + count
+	rv.Comments = comments(items)
 	markPosted(&res, reviews, marker(res.Action, a.head))
-	return res, rv, exitOK, nil
+	return res, rv, judged, exitOK, nil
 }
 
 // validateAnalysis는 digest와 meta.json을 대조하고 지적을 GitHub의 diff로 다시 검사한다.
@@ -374,9 +413,15 @@ func displayPath(p string) string {
 	return out
 }
 
-// comments는 심각도 높은 순, 경로, 시작 줄 순서의 줄 댓글이다.
-func comments(findings []finding.Finding) []reviewComment {
-	slices.SortStableFunc(findings, func(a, b finding.Finding) int {
+// sortItems는 표시 순서로 정렬한다. 지적이 질문보다 먼저이고, 그 안에서는 심각도 높은 순, 경로, 시작 줄이다.
+func sortItems(items []policy.Item) {
+	slices.SortStableFunc(items, func(a, b policy.Item) int {
+		if a.Form != b.Form {
+			if a.Form == policy.Statement {
+				return -1
+			}
+			return 1
+		}
 		if d := b.Severity.Rank() - a.Severity.Rank(); d != 0 {
 			return d
 		}
@@ -385,31 +430,45 @@ func comments(findings []finding.Finding) []reviewComment {
 		}
 		return a.StartLine - b.StartLine
 	})
-	out := make([]reviewComment, 0, len(findings))
-	for _, f := range findings {
-		lines := make([]string, len(f.EvidenceLines))
-		for i, n := range f.EvidenceLines {
-			lines[i] = fmt.Sprint(n)
-		}
-		body := fmt.Sprintf("<!-- reviewbot:finding id=%s -->\n**[%s] %s** (확신 %.2f)\n\n%s\n\n근거 줄: %s",
-			f.ID, f.Severity, f.Category, f.Confidence, f.Body, strings.Join(lines, ", "))
-		if f.Counterexample != "" {
-			body += "\n반례: " + f.Counterexample
-		}
-		c := reviewComment{Path: f.Path, Line: f.EndLine, Side: "RIGHT", Body: body}
-		if f.StartLine != f.EndLine {
-			c.StartLine, c.StartSide = f.StartLine, "RIGHT"
+}
+
+// comments는 items 순서의 줄 댓글이다.
+func comments(items []policy.Item) []reviewComment {
+	out := make([]reviewComment, 0, len(items))
+	for _, it := range items {
+		c := reviewComment{Path: it.Path, Line: it.EndLine, Side: "RIGHT", Body: commentBody(it)}
+		if it.StartLine != it.EndLine {
+			c.StartLine, c.StartSide = it.StartLine, "RIGHT"
 		}
 		out = append(out, c)
 	}
 	return out
 }
 
+// commentBody는 지적 댓글 본문이다. 질문형은 심각도를 적지 않는다.
+// 본문 표식은 Sanitize가 '<'를 바꾸므로 모델이 흉내 낼 수 없다.
+func commentBody(it policy.Item) string {
+	label, lead := string(it.Severity), ""
+	if it.Form == policy.Question {
+		label, lead = "질문", questionLead+"\n\n"
+	}
+	lines := make([]string, len(it.EvidenceLines))
+	for i, n := range it.EvidenceLines {
+		lines[i] = fmt.Sprint(n)
+	}
+	body := fmt.Sprintf("<!-- reviewbot:finding id=%s -->\n**[%s] %s** (확신 %.2f)\n\n%s%s\n%s\n%s\n\n근거 줄: %s",
+		it.ID, label, it.Category, it.Confidence, lead, bodyStart, it.Body, bodyEnd, strings.Join(lines, ", "))
+	if it.Counterexample != "" {
+		body += "\n반례: " + it.Counterexample
+	}
+	return body
+}
+
 // summary는 실행 요약이다. 숫자와 코드만 담고 모델이나 PR이 쓴 글은 넣지 않는다.
 func summary(r planResult) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "### reviewbot\n\n- action: `%s`\n- reason: `%s`\n- post: %t\n- already_posted: %t\n- accepted: %d\n- below_threshold: %d\n",
-		r.Action, r.Reason, r.Post, r.AlreadyPosted, r.Accepted, r.BelowThreshold)
+	fmt.Fprintf(&b, "### reviewbot\n\n- action: `%s`\n- reason: `%s`\n- post: %t\n- already_posted: %t\n- accepted: %d\n- questions: %d\n",
+		r.Action, r.Reason, r.Post, r.AlreadyPosted, r.Accepted, r.Questions)
 	reasons := make([]finding.Reason, 0, len(r.Rejected))
 	for reason := range r.Rejected {
 		reasons = append(reasons, reason)

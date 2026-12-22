@@ -34,13 +34,14 @@
 | `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `plan`, `score` | 있음 |
 | `finding/` | 지적 형식과 검사 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성과 파일 기록 | 있음 |
-| `rules/` | 심각도 상한, 질문형 문턱, 중복 규칙 설정 | 계획 |
+| `rules/` | 심각도 상한·하한, 질문형 문턱 설정. 중복 규칙은 계획 | 있음 |
+| `policy/` | 규칙 파일 읽기, 심각도·표현 판정 | 있음 |
 | `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | 계획 |
 | `score/` | 반영·Outdated 계산. 놓침은 계획 | 있음 |
 | `goldset/` | 정답 PR 세트 | 계획 |
 | `examples/caller.yml` | 호출 저장소용 진입 워크플로 예시 | 있음 |
 | `scripts/` | publish job의 PR 읽기, 워크플로 검사 | 있음 |
-| `docs/` | 설계 메모, 측정 결과 | `design/tasks/` 있음 |
+| `docs/` | 설계 메모, 측정 결과 | `design/` 있음 |
 
 ## 권한 경계
 
@@ -64,7 +65,7 @@
 
 ## 호출 방법
 
-[examples/caller.yml](examples/caller.yml)을 호출 저장소의 `.github/workflows/`에 복사한다. 계약은 [docs/design/tasks/rb-7.md](docs/design/tasks/rb-7.md)에 있다.
+[examples/caller.yml](examples/caller.yml)을 호출 저장소의 `.github/workflows/`에 복사한다. 계약은 [docs/design/tasks/rb-7.md](docs/design/tasks/rb-7.md)와 [docs/design/v0.1-rules.md](docs/design/v0.1-rules.md)에 있다. 두 문서가 다르면 v0.1-rules.md를 따른다.
 
 - `uses:`의 0 40개는 이 저장소 main의 커밋 SHA로 바꾼다. 그대로 두면 실행이 실패한다
 - 지금은 `reviewbot analyze`(#5)가 없어 호출한 실행이 analyze job에서 실패한다
@@ -77,7 +78,6 @@
 |---|---|---|
 | `model` | 예 | 지적 모델 이름 |
 | `data_scope` | 예 | `internal` 또는 `customer`. `customer`면 모델 호출 전에 실패 |
-| `confidence_threshold` | 아니요 | 기본 0.7(측정 전 임시값). 미만인 지적은 게시하지 않음 |
 | `test_command` | 아니요 | test job이 실행할 명령. 비우면 실행하지 않음 |
 | `model_api_key`(비밀값) | 아니요 | 모델 키. 비어 있으면 analyze job이 실패 |
 
@@ -87,7 +87,7 @@
 - 모델 키는 이 용도로만 발급하고 지출 상한을 설정
 - 리뷰 실행이 없는 PR은 사람이 확인
 
-공개 저장소에서는 읽기 권한자가 실행 artifact를 받을 수 있다. 게시하지 않은 지적도 여기 남는다(보관 7일).
+공개 저장소에서는 읽기 권한자가 실행 artifact를 받을 수 있다. 게시하지 않은 지적도 여기 남는다. 분석 artifact는 7일, 판정 결과(`reviewbot-result-pr<번호>`)는 30일 보관한다.
 
 ## 다른 저장소와 연결
 
@@ -137,7 +137,7 @@ reviewbot validate --diff <diff 파일> --findings <지적 JSON> [--out <결과 
 
 - 10~13은 경로(3)와 줄 범위(4)가 멀쩡할 때만 본다. 11에 걸리면 12·13은, 12에 걸리면 13은 보지 않는다
 - 증거 줄이 diff 안에 있는지는 보지 않는다. 바뀌지 않은 코드가 근거일 수 있고, 그 확인은 검증 모델이 파일 전체로 한다
-- 심각도 상한(`severity`는 지금 `severity_raw`와 같다)과 기존 댓글과의 중복은 아직 없다
+- `validate`의 `severity`는 `severity_raw`와 같다. 심각도 상한·하한은 `plan`에서 적용한다. 기존 댓글과의 중복 제거는 아직 없다
 
 본문·반례 무력화(`finding.Sanitize`, 코드 블록 안팎을 가리지 않는다):
 
@@ -149,6 +149,19 @@ reviewbot validate --diff <diff 파일> --findings <지적 JSON> [--out <결과 
 - 같은 입력에 두 번 돌려도 결과가 같다
 
 지적 id는 `sha256(path \n 시작 \n 끝 \n 정규화한 본문)`의 앞 16자다. 정규화는 소문자로 바꾸고 공백을 하나로 합치는 것까지다(유니코드 정규화는 하지 않는다).
+
+## 규칙
+
+publish job의 `reviewbot plan --rules <폴더>`가 `rules/`를 읽어 적용한다. 워크플로는 호출 저장소가 아니라 이 저장소의 커밋에 든 `rules/`를 쓴다.
+
+| 파일 | 값 |
+|---|---|
+| `rules/severity.yaml` | 경로 glob별 `max`·`min`. 위에서부터 처음 맞는 규칙 하나만 적용. `**`는 경로 조각 0개 이상 |
+| `rules/review.yaml` | `question.confidence_below`. 확신이 이 값 미만이면 질문형(측정 전 임시값 0.7) |
+
+- 상한·하한을 적용한 값은 `severity`, 모델 원값은 `severity_raw`로 `result.json`에 함께 남는다
+- 질문형은 버리지 않고 게시한다. 댓글에 심각도를 적지 않고, 지적 뒤에 놓는다
+- 규칙 파일이 없으면 종료 코드 2, 모르는 키·빠진 키·잘못된 값은 1. 출력 폴더를 만들지 않는다
 
 ## 실행 기록
 
@@ -236,6 +249,9 @@ bash scripts/lint-workflows.sh
 
 ## 확인한 것과 못 한 것
 
+- 확인: `policy`의 단위 테스트(규칙 파일 형식 오류, glob, 상한·하한·문턱 경계)
+- 못 함: 문턱 0.7과 상한 값이 맞는지. 지적 라벨이 쌓인 뒤 측정하고 사람이 조정
+- 못 함: 본문의 코드 블록이 닫히지 않았을 때 GitHub 화면에서 「근거 줄」이 어떻게 보이는지
 - 확인: `finding`·`cmd/reviewbot`의 단위 테스트(`go test -race ./...`), `git diff`로 만든 diff에 CLI 실행, 이유 코드 17개를 하나씩 빼면 해당 테스트가 실패함, `Sanitize` 퍼징 2분
 - 확인: `runrecord`·`record` 명령의 단위 테스트. 기록한 줄을 `bot-record`의 해석기로 다시 읽어 `Validate` 통과
 - 확인: `score`의 단위 테스트. 고정 git 저장소로 반영·미반영·줄 이동·파일 삭제, 봇 지적과 사람 댓글의 작성 주체 구분, 7일 창 경계

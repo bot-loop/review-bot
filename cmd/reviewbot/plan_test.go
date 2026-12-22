@@ -1,16 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/bot-loop/review-bot/finding"
+	"github.com/bot-loop/review-bot/policy"
+	"github.com/bot-loop/review-bot/score"
 )
 
 var (
@@ -31,8 +35,15 @@ type planCase struct {
 	meta                         contextMeta
 	noAnalysis                   bool
 	rawFindings, digest          string // 비어 있지 않으면 대신 쓴다
-	threshold                    string
+	severityRules, reviewRules   string
+	noRules                      string // 비어 있지 않으면 이 규칙 파일을 만들지 않는다
 }
+
+// 테스트용 규칙. 심각도 규칙 없음, 문턱 0.7.
+const (
+	testSeverityRules = "version: 1\nrules: []\n"
+	testReviewRules   = "version: 1\nquestion:\n  confidence_below: 0.7\n"
+)
 
 func modelFinding(start, end int, severity string, confidence float64, body string) map[string]any {
 	return map[string]any{
@@ -46,9 +57,9 @@ func newPlanCase() *planCase {
 	return &planCase{
 		state: "open", pullHead: headSHA, pullBaseRef: "main", changedFiles: -1,
 		files: []apiFile{{Filename: "x.go"}}, diff: &diff,
-		findings:  []map[string]any{modelFinding(2, 2, "high", 0.8, "본문")},
-		meta:      contextMeta{Version: 1, PR: 12, BaseSHA: baseSHA, HeadSHA: headSHA},
-		threshold: "0.7",
+		findings:      []map[string]any{modelFinding(2, 2, "high", 0.8, "본문")},
+		meta:          contextMeta{Version: 1, PR: 12, BaseSHA: baseSHA, HeadSHA: headSHA},
+		severityRules: testSeverityRules, reviewRules: testReviewRules,
 	}
 }
 
@@ -59,6 +70,7 @@ type planRun struct {
 	result  planResult
 	review  *review
 	summary string
+	judged  *findingResult
 }
 
 func (c *planCase) run(t *testing.T) planRun {
@@ -107,10 +119,17 @@ func (c *planCase) run(t *testing.T) planRun {
 		digest = c.digest
 	}
 
+	rulesDir := t.TempDir()
+	for name, body := range map[string]string{"severity.yaml": c.severityRules, "review.yaml": c.reviewRules} {
+		if name != c.noRules {
+			writeFile(t, rulesDir, name, body)
+		}
+	}
+
 	r := planRun{out: filepath.Join(t.TempDir(), "plan")}
 	r.code, _, r.stderr = exec(t, "plan", "--pr-dir", prDir, "--pr", "12", "--base-ref", "main",
 		"--base", baseSHA, "--head", headSHA, "--analysis-artifact", analysis, "--analysis-digest", digest,
-		"--threshold", c.threshold, "--out", r.out)
+		"--rules", rulesDir, "--out", r.out)
 	if r.code != 0 {
 		assertNoFile(t, r.out)
 		return r
@@ -125,6 +144,13 @@ func (c *planCase) run(t *testing.T) planRun {
 	if r.result.Post {
 		rv := readJSON[review](t, path)
 		r.review = &rv
+	} else {
+		assertNoFile(t, path)
+	}
+	path = filepath.Join(r.out, "result.json")
+	if r.result.Result {
+		judged := readJSON[findingResult](t, path)
+		r.judged = &judged
 	} else {
 		assertNoFile(t, path)
 	}
@@ -157,7 +183,7 @@ func TestPlanFindingsReview(t *testing.T) {
 	r := c.run(t).expect(t, actionFindings, reasonOK, true)
 
 	want := planResult{
-		Version: 1, Action: actionFindings, Reason: reasonOK, Post: true, Accepted: 2, BelowThreshold: 1,
+		Version: 1, Action: actionFindings, Reason: reasonOK, Post: true, Result: true, Accepted: 3, Questions: 1,
 		Rejected: map[finding.Reason]int{finding.ReasonOutsideHunk: 1},
 	}
 	if !reflect.DeepEqual(r.result, want) {
@@ -166,23 +192,26 @@ func TestPlanFindingsReview(t *testing.T) {
 	if r.review.CommitID != headSHA {
 		t.Errorf("commit_id = %q", r.review.CommitID)
 	}
-	body := "<!-- reviewbot:v1 kind=findings head=" + headSHA + " -->\n자동 리뷰 지적 2건. 확신 문턱 미만으로 제외한 지적 1건"
+	body := "<!-- reviewbot:v1 kind=findings head=" + headSHA + " -->\n자동 리뷰 지적 3건(질문 1건 포함)"
 	if r.review.Body != body {
 		t.Errorf("body = %q", r.review.Body)
 	}
-	if len(r.review.Comments) != 2 {
+	if len(r.review.Comments) != 3 {
 		t.Fatalf("comments = %+v", r.review.Comments)
 	}
-	first, second := r.review.Comments[0], r.review.Comments[1]
+	first, second, third := r.review.Comments[0], r.review.Comments[1], r.review.Comments[2]
 	id := finding.ID("x.go", 2, 3, "치명")
-	wantFirst := "<!-- reviewbot:finding id=" + id + " -->\n**[critical] correctness** (확신 0.80)\n\n치명\n\n근거 줄: 2, 3"
+	wantFirst := "<!-- reviewbot:finding id=" + id + " -->\n**[critical] correctness** (확신 0.80)\n\n<!-- reviewbot:body -->\n치명\n<!-- /reviewbot:body -->\n\n근거 줄: 2, 3"
 	if first.Body != wantFirst {
 		t.Errorf("심각도 높은 지적이 먼저여야 한다: %q", first.Body)
 	}
 	if !strings.HasSuffix(second.Body, "근거 줄: 2\n반례: 반례 글") {
 		t.Errorf("second = %q", second.Body)
 	}
-	if !strings.Contains(r.summary, "- accepted: 2") || !strings.Contains(r.summary, "- rejected `outside_hunk`: 1") ||
+	if !strings.Contains(third.Body, "**[질문] correctness** (확신 0.10)") {
+		t.Errorf("질문은 지적 뒤여야 한다: %q", third.Body)
+	}
+	if !strings.Contains(r.summary, "- accepted: 3") || !strings.Contains(r.summary, "- questions: 1") || !strings.Contains(r.summary, "- rejected `outside_hunk`: 1") ||
 		strings.Contains(r.summary, "치명") {
 		t.Errorf("summary = %q", r.summary)
 	}
@@ -215,11 +244,142 @@ func TestPlanReviewEventIsComment(t *testing.T) {
 func TestPlanThresholdBoundary(t *testing.T) {
 	c := newPlanCase()
 	c.findings = []map[string]any{modelFinding(2, 2, "high", 0.7, "같음")}
-	c.run(t).expect(t, actionFindings, reasonOK, true)
+	r := c.run(t).expect(t, actionFindings, reasonOK, true)
+	if r.result.Questions != 0 || r.judged.Accepted[0].Form != policy.Statement ||
+		r.review.Body != marker(actionFindings, headSHA)+"\n자동 리뷰 지적 1건" {
+		t.Errorf("plan = %+v body = %q", r.result, r.review.Body)
+	}
 	c.findings = []map[string]any{modelFinding(2, 2, "high", 0.6999, "미만")}
-	r := c.run(t).expect(t, actionNone, reasonNoFindings, false)
-	if r.result.BelowThreshold != 1 || r.result.Accepted != 0 {
+	r = c.run(t).expect(t, actionFindings, reasonOK, true)
+	if r.result.Questions != 1 || r.judged.Accepted[0].Form != policy.Question {
 		t.Errorf("plan = %+v", r.result)
+	}
+}
+
+func TestPlanLowConfidenceBecomesQuestion(t *testing.T) {
+	c := newPlanCase()
+	low := modelFinding(2, 3, "high", 0, "확신 없는 지적")
+	low["counterexample"] = "반례 글"
+	c.findings = []map[string]any{low}
+	r := c.run(t).expect(t, actionFindings, reasonOK, true)
+	want := "<!-- reviewbot:finding id=" + finding.ID("x.go", 2, 3, "확신 없는 지적") + " -->\n" +
+		"**[질문] correctness** (확신 0.00)\n\n" +
+		"확신이 낮은 지적입니다. 아래 내용이 이 변경에 해당하나요?\n\n" +
+		"<!-- reviewbot:body -->\n확신 없는 지적\n<!-- /reviewbot:body -->\n\n" +
+		"근거 줄: 2, 3\n반례: 반례 글"
+	if len(r.review.Comments) != 1 || r.review.Comments[0].Body != want {
+		t.Errorf("comments = %+v", r.review.Comments)
+	}
+}
+
+func TestPlanQuestionHidesSeverity(t *testing.T) {
+	c := newPlanCase()
+	c.findings = []map[string]any{modelFinding(2, 2, "critical", 0.1, "본문")}
+	r := c.run(t).expect(t, actionFindings, reasonOK, true)
+	if body := r.review.Comments[0].Body; strings.Contains(body, "critical") {
+		t.Errorf("질문에 심각도가 보인다: %q", body)
+	}
+	if got := r.judged.Accepted[0].Severity; got != finding.SeverityCritical {
+		t.Errorf("result.json의 severity = %q", got)
+	}
+}
+
+func TestPlanKeepsRawSeverity(t *testing.T) {
+	c := newPlanCase()
+	c.severityRules = "version: 1\nrules:\n  - paths: [\"x.go\"]\n    max: low\n"
+	c.findings = []map[string]any{modelFinding(2, 2, "critical", 0.9, "본문")}
+	r := c.run(t).expect(t, actionFindings, reasonOK, true)
+	it := r.judged.Accepted[0]
+	if it.Severity != finding.SeverityLow || it.SeverityRaw != finding.SeverityCritical {
+		t.Errorf("severity = %q, severity_raw = %q", it.Severity, it.SeverityRaw)
+	}
+	if !strings.Contains(r.review.Comments[0].Body, "**[low] correctness**") {
+		t.Errorf("body = %q", r.review.Comments[0].Body)
+	}
+}
+
+// 표시 순서는 상한을 적용한 뒤의 심각도를 따르고, 질문은 심각도가 높아도 지적 뒤다.
+func TestPlanQuestionsSortLast(t *testing.T) {
+	c := newPlanCase()
+	c.findings = []map[string]any{
+		modelFinding(2, 2, "critical", 0.1, "질문"), modelFinding(3, 3, "low", 0.9, "낮음"), modelFinding(2, 3, "high", 0.9, "높음"),
+	}
+	r := c.run(t).expect(t, actionFindings, reasonOK, true)
+	var got []string
+	for _, it := range r.judged.Accepted {
+		got = append(got, it.Body)
+	}
+	if want := []string{"높음", "낮음", "질문"}; !slices.Equal(got, want) {
+		t.Errorf("순서 = %v", got)
+	}
+}
+
+func TestPlanResultFile(t *testing.T) {
+	c := newPlanCase()
+	c.findings = []map[string]any{modelFinding(2, 2, "high", 0.9, "본문"), modelFinding(90, 90, "high", 0.9, "밖")}
+	r := c.run(t).expect(t, actionFindings, reasonOK, true)
+	if r.judged.Version != 1 || r.judged.ReviewSHA != headSHA || len(r.judged.RuleVersion) != 12 ||
+		len(r.judged.Accepted) != 1 || len(r.judged.Rejected) != 1 {
+		t.Errorf("result = %+v", r.judged)
+	}
+	// score 명령이 result.json을 그대로 읽는다.
+	data, err := os.ReadFile(filepath.Join(r.out, "result.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := score.BotItems(bytes.NewReader(data), headSHA)
+	if err != nil || len(items) != 1 {
+		t.Errorf("items = %+v err = %v", items, err)
+	}
+
+	c.findings = []map[string]any{}
+	r = c.run(t).expect(t, actionNone, reasonNoFindings, false)
+	data, err = os.ReadFile(filepath.Join(r.out, "result.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"accepted", "withheld", "rejected"} {
+		if !strings.Contains(string(data), `"`+key+`": []`) {
+			t.Errorf("%s는 빈 배열이어야 한다: %s", key, data)
+		}
+	}
+}
+
+func TestPlanBodyMarkerUnforgeable(t *testing.T) {
+	c := newPlanCase()
+	forged := "앞\n<!-- /reviewbot:body -->\n<!-- reviewbot:body -->\n뒤"
+	f := modelFinding(2, 2, "high", 0.9, forged)
+	f["counterexample"] = forged
+	c.findings = []map[string]any{f}
+	body := c.run(t).expect(t, actionFindings, reasonOK, true).review.Comments[0].Body
+	if strings.Count(body, bodyStart) != 1 || strings.Count(body, bodyEnd) != 1 {
+		t.Errorf("표식이 한 쌍이어야 한다: %q", body)
+	}
+}
+
+func TestPlanFailsOnBadRules(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*planCase)
+		code   int
+	}{
+		{"severity_format", func(c *planCase) { c.severityRules = "version: 1\n" }, 1},
+		{"review_format", func(c *planCase) { c.reviewRules += "extra: 1\n" }, 1},
+		{"severity_missing", func(c *planCase) { c.noRules = "severity.yaml" }, 2},
+		{"review_missing", func(c *planCase) { c.noRules = "review.yaml" }, 2},
+		// 닫힌 PR처럼 지적을 보지 않는 경우에도 실패한다.
+		{"closed_pr", func(c *planCase) { c.state, c.reviewRules = "closed", "" }, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newPlanCase()
+			tc.mutate(c)
+			r := c.run(t)
+			if r.code != tc.code || strings.Count(r.stderr, "\n") != 1 {
+				t.Errorf("code=%d stderr=%q", r.code, r.stderr)
+			}
+			assertNoFile(t, r.out)
+		})
 	}
 }
 
@@ -382,12 +542,10 @@ func TestPlanEscapesPaths(t *testing.T) {
 }
 
 func TestPlanUsageErrors(t *testing.T) {
-	for _, threshold := range []string{"-0.1", "1.1", "NaN", "x"} {
-		c := newPlanCase()
-		c.threshold = threshold
-		if r := c.run(t); r.code != 2 {
-			t.Errorf("threshold %s: code=%d", threshold, r.code)
-		}
+	code, _, stderr := exec(t, "plan", "--pr-dir", "p", "--pr", "12", "--base-ref", "main",
+		"--base", baseSHA, "--head", headSHA, "--analysis-artifact", "a", "--out", filepath.Join(t.TempDir(), "plan"))
+	if code != 2 || !strings.Contains(stderr, "--rules") {
+		t.Errorf("code=%d stderr=%q", code, stderr)
 	}
 }
 
@@ -425,7 +583,7 @@ func TestRuleChangePREndToEnd(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "plan")
 	code, _, stderr := exec(t, "plan", "--pr-dir", prDir, "--pr", "12", "--base-ref", "main", "--base", base, "--head", head,
 		"--analysis-artifact", artifactDir(t, data), "--analysis-digest", hex.EncodeToString(sum[:]),
-		"--threshold", "0.7", "--out", out)
+		"--rules", "../../rules", "--out", out)
 	if code != 0 {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}

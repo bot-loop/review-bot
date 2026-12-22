@@ -1,0 +1,161 @@
+// Package policy는 rules/의 규칙 파일을 읽어 지적의 심각도와 표현을 정한다. 판정 함수는 순수 함수다.
+package policy
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"go.yaml.in/yaml/v4"
+
+	"github.com/bot-loop/review-bot/finding"
+)
+
+// 규칙 파일 이름.
+const (
+	severityFile = "severity.yaml"
+	reviewFile   = "review.yaml"
+)
+
+// Rules는 검사를 통과한 규칙 한 벌이다. Load로만 만든다.
+type Rules struct {
+	version         string
+	severity        []severityRule
+	confidenceBelow float64
+}
+
+type severityRule struct {
+	paths    [][]string // '/'로 나눈 glob
+	max, min finding.Severity
+}
+
+// 규칙 파일의 모양. 빠진 키를 구분하려고 포인터로 받는다.
+type severityDoc struct {
+	Version *int `yaml:"version"`
+	Rules   *[]struct {
+		Paths []string          `yaml:"paths"`
+		Max   *finding.Severity `yaml:"max"`
+		Min   *finding.Severity `yaml:"min"`
+	} `yaml:"rules"`
+}
+
+type reviewDoc struct {
+	Version  *int `yaml:"version"`
+	Question *struct {
+		ConfidenceBelow *float64 `yaml:"confidence_below"`
+	} `yaml:"question"`
+}
+
+// Load는 dir의 severity.yaml과 review.yaml을 읽는다. 읽기 실패는 *fs.PathError를 감싸고,
+// 그 밖의 오류는 내용이 틀린 것이다. 모든 키가 필수이고 기본값은 없다.
+func Load(dir string) (Rules, error) {
+	var none Rules
+	var sev severityDoc
+	sevData, err := loadFile(dir, severityFile, &sev)
+	if err != nil {
+		return none, err
+	}
+	var rev reviewDoc
+	revData, err := loadFile(dir, reviewFile, &rev)
+	if err != nil {
+		return none, err
+	}
+
+	var r Rules
+	if r.severity, err = severityRules(sev); err != nil {
+		return none, fmt.Errorf("%s: %w", severityFile, err)
+	}
+	if r.confidenceBelow, err = confidenceBelow(rev); err != nil {
+		return none, fmt.Errorf("%s: %w", reviewFile, err)
+	}
+	sum := sha256.Sum256([]byte(string(sevData) + "\x00" + string(revData)))
+	r.version = hex.EncodeToString(sum[:])[:12]
+	return r, nil
+}
+
+// Version은 규칙 판(두 파일 내용의 SHA-256 앞 12자)이다.
+func (r Rules) Version() string { return r.version }
+
+func loadFile(dir, name string, v any) ([]byte, error) {
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return nil, err
+	}
+	if err := yaml.Load(data, v, yaml.WithKnownFields()); err != nil {
+		// 해석 오류는 여러 줄이라 한 줄로 만든다.
+		return nil, fmt.Errorf("%s: %s", name, strings.Join(strings.Fields(err.Error()), " "))
+	}
+	return data, nil
+}
+
+func checkVersion(v *int) error {
+	if v == nil || *v != 1 {
+		return errors.New("version은 1이어야 한다")
+	}
+	return nil
+}
+
+func severityRules(doc severityDoc) ([]severityRule, error) {
+	if err := checkVersion(doc.Version); err != nil {
+		return nil, err
+	}
+	if doc.Rules == nil {
+		return nil, errors.New("rules가 없다")
+	}
+	var out []severityRule
+	for i, in := range *doc.Rules {
+		fail := func(msg string) ([]severityRule, error) {
+			return nil, fmt.Errorf("rules[%d]: %s", i, msg)
+		}
+		if len(in.Paths) == 0 {
+			return fail("paths가 비었다")
+		}
+		if in.Max == nil && in.Min == nil {
+			return fail("max와 min이 모두 없다")
+		}
+		var rule severityRule
+		for _, pattern := range in.Paths {
+			segs, err := compileGlob(pattern)
+			if err != nil {
+				return fail(fmt.Sprintf("glob %q: %v", pattern, err))
+			}
+			rule.paths = append(rule.paths, segs)
+		}
+		for _, b := range []struct {
+			in  *finding.Severity
+			out *finding.Severity
+		}{{in.Max, &rule.max}, {in.Min, &rule.min}} {
+			if b.in == nil {
+				continue
+			}
+			if b.in.Rank() == 0 {
+				return fail(fmt.Sprintf("모르는 심각도 %q", *b.in))
+			}
+			*b.out = *b.in
+		}
+		if in.Max != nil && in.Min != nil && rule.min.Rank() > rule.max.Rank() {
+			return fail("min이 max보다 높다")
+		}
+		out = append(out, rule)
+	}
+	return out, nil
+}
+
+func confidenceBelow(doc reviewDoc) (float64, error) {
+	if err := checkVersion(doc.Version); err != nil {
+		return 0, err
+	}
+	if doc.Question == nil || doc.Question.ConfidenceBelow == nil {
+		return 0, errors.New("question.confidence_below가 없다")
+	}
+	// !(0 <= v <= 1) 꼴이라 NaN도 걸린다.
+	v := *doc.Question.ConfidenceBelow
+	if !(v >= 0 && v <= 1) {
+		return 0, errors.New("question.confidence_below는 0~1이어야 한다")
+	}
+	return v, nil
+}
