@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -57,6 +58,15 @@ const (
 	unclear     = "unclear"
 )
 
+// MaxCounterexampleBytes는 무력화 뒤 반례의 한도다. finding.Validate가 지적의 반례에 거는 한도와 같다.
+const MaxCounterexampleBytes = 2000
+
+// 로그 줄에서 테스트 결과를 뜻하는 표기. go test, pytest, cargo test, TAP, 체크 표시를 쓰는 도구의 것이다.
+var (
+	failMark = regexp.MustCompile(`\b(?:FAIL|FAILED|not ok)\b|[✕✖✗✘×]`)
+	passMark = regexp.MustCompile(`\b(?:PASS|PASSED|ok)\b|[✓✔]`)
+)
+
 const (
 	maxEvidence = 20
 	// 이름이 이보다 짧으면 아무 로그 줄에나 들어 있다.
@@ -92,7 +102,7 @@ type Verdict struct {
 	Grade          Grade       `json:"grade"`
 	Reason         GradeReason `json:"reason"`
 	Evidence       []Evidence  `json:"evidence"`
-	Counterexample string      `json:"counterexample"` // finding.Sanitize 뒤
+	Counterexample string      `json:"counterexample"` // finding.Sanitize 뒤. 한도를 넘으면 빈 값
 	Test           *TestRef    `json:"test"`
 }
 
@@ -165,7 +175,10 @@ func Judge(f finding.Finding, lines []string, t Test, c Claim) Verdict {
 	if v.Evidence == nil || len(v.Evidence) > maxEvidence {
 		v.Evidence = []Evidence{} // 한도를 넘긴 근거는 남기지 않는다
 	}
-	v.Counterexample, _ = finding.Sanitize(c.Counterexample)
+	// 무력화로 길어질 수 있어 그 뒤에 잰다.
+	if s, _ := finding.Sanitize(c.Counterexample); len(s) <= MaxCounterexampleBytes {
+		v.Counterexample = s
+	}
 
 	source := sourceHolds(f, lines, c.Evidence)
 	switch {
@@ -206,14 +219,31 @@ func sourceHolds(f finding.Finding, lines []string, evidence []Evidence) bool {
 	return touches
 }
 
-// testHolds는 test job이 want 상태이고 옮긴 로그 줄이 로그에 있으며 테스트 이름을 담는지 본다.
+// testHolds는 test job이 want 상태이고, 옮긴 로그 줄이 로그에 있으며, 그 줄이 이름 붙은 테스트의
+// 같은 결과를 적은 줄인지 본다.
 func testHolds(t Test, want string, ref *TestRef) bool {
 	if ref == nil || t.Status != want {
 		return false
 	}
 	line := strings.TrimSpace(ref.LogLine)
-	if line == "" || len(ref.Name) < minTestNameBytes || !strings.Contains(line, ref.Name) {
+	if line == "" || len(ref.Name) < minTestNameBytes || !strings.Contains(line, ref.Name) ||
+		lineOutcome(line, ref.Name) != want {
 		return false
 	}
 	return slices.ContainsFunc(strings.Split(t.LogTail, "\n"), func(l string) bool { return strings.TrimSpace(l) == line })
+}
+
+// lineOutcome은 로그 줄에 적힌 테스트 결과다. 이름에 든 낱말은 결과로 보지 않는다.
+// 결과가 없거나 통과와 실패가 함께 있으면 빈 값이다.
+func lineOutcome(line, name string) string {
+	rest := strings.ReplaceAll(line, name, " ")
+	failed := failMark.MatchString(rest)
+	passed := passMark.MatchString(failMark.ReplaceAllString(rest, " ")) // "not ok"의 ok는 통과가 아니다
+	switch {
+	case failed && !passed:
+		return testFailed
+	case passed && !failed:
+		return testPassed
+	}
+	return ""
 }

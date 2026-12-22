@@ -15,12 +15,17 @@ var (
 
 const logTail = "=== RUN TestParse\n    --- FAIL: TestParse (0.00s)\n--- PASS: TestOther (0.00s)\n"
 
+// claim은 근거가 모두 맞는 주장이다. 반증에는 통과 줄을, 나머지에는 실패 줄을 붙인다.
 func claim(kind string) Claim {
-	return Claim{
+	c := Claim{
 		Evidence: []Evidence{{Line: 4, Quote: "if err != nil {"}},
 		Test:     &TestRef{Name: "TestParse", LogLine: "--- FAIL: TestParse (0.00s)"},
 		Claim:    kind,
 	}
+	if kind == "contradicts" {
+		c.Test = &TestRef{Name: "TestOther", LogLine: "--- PASS: TestOther (0.00s)"}
+	}
+	return c
 }
 
 func judge(status string, c Claim) Verdict {
@@ -71,6 +76,75 @@ func TestJudgeRefutationNeedsPassedTest(t *testing.T) {
 	for _, status := range []string{"failed", "not_run", "missing", "invalid"} {
 		t.Run(status, func(t *testing.T) {
 			expect(t, judge(status, claim("contradicts")), Unverified, ReasonSourceRefutation)
+		})
+	}
+}
+
+// 옮긴 줄이 그 테스트의 결과를 적은 줄이고, 결과가 주장·test job 상태와 같아야 테스트 근거다.
+func TestJudgeTestLineOutcome(t *testing.T) {
+	const pass, fail, none = "pass", "fail", "none"
+	for _, c := range []struct{ name, line, outcome string }{
+		{"TestParse", "--- FAIL: TestParse (0.00s)", fail},
+		{"TestParse", "--- PASS: TestParse (0.00s)", pass},
+		{"tests/a.py::test_x", "FAILED tests/a.py::test_x - AssertionError", fail},
+		{"tests/a.py::test_x", "tests/a.py::test_x PASSED   [ 50%]", pass},
+		{"parse::empty", "test parse::empty ... FAILED", fail},
+		{"parse::empty", "test parse::empty ... ok", pass},
+		{"reads empty", "not ok 3 - reads empty", fail},
+		{"reads empty", "ok 3 - reads empty", pass},
+		{"reads empty", "✕ reads empty (5 ms)", fail},
+		{"reads empty", "✓ reads empty (5 ms)", pass},
+		// 결과가 없는 줄.
+		{"TestParse", "=== RUN   TestParse", none},
+		{"TestParse", "--- SKIP: TestParse (0.00s)", none},
+		{"TestParse", "a_test.go:9: TestParse got 1", none},
+		// 결과가 둘인 줄.
+		{"TestParse", "TestParse: want PASS, got FAIL", none},
+		// 테스트 이름에 든 낱말은 결과가 아니다.
+		{"TestParse/FAIL", "=== RUN   TestParse/FAIL", none},
+		{"TestParse/PASS", "=== RUN   TestParse/PASS", none},
+		{"TestParse/PASS", "--- FAIL: TestParse/PASS (0.00s)", fail},
+		{"FAIL", "--- FAIL: TestParse (0.00s)", none},
+		{"TestFAILED", "=== RUN   TestFAILED", none},
+	} {
+		t.Run(c.line+"/"+c.name, func(t *testing.T) {
+			result := Test{LogTail: "앞 줄\n" + c.line + "\n"}
+			ref := &TestRef{Name: c.name, LogLine: c.line}
+
+			supported := claim("supports")
+			supported.Test, result.Status = ref, "failed"
+			want := ConfirmedBySource
+			if c.outcome == fail {
+				want = ConfirmedByTest
+			}
+			expect(t, Judge(target, lines, result, supported), want, "")
+
+			refuted := claim("contradicts")
+			refuted.Test, result.Status = ref, "passed"
+			if c.outcome == pass {
+				expect(t, Judge(target, lines, result, refuted), RefutedByTest, "")
+			} else {
+				expect(t, Judge(target, lines, result, refuted), Unverified, ReasonSourceRefutation)
+			}
+		})
+	}
+}
+
+// 무력화로 길어진 뒤의 길이를 잰다. 넘으면 자르지 않고 버린다.
+func TestJudgeCounterexampleLimit(t *testing.T) {
+	for name, c := range map[string]struct{ in, want string }{
+		"limit":   {strings.Repeat("<", 500), strings.Repeat("&lt;", 500)},
+		"over":    {strings.Repeat("a", 2001), ""},
+		"escaped": {strings.Repeat("<", 501), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := claim("contradicts")
+			in.Test, in.Counterexample = nil, c.in
+			v := judge("passed", in)
+			expect(t, v, Unverified, ReasonSourceRefutation)
+			if v.Counterexample != c.want {
+				t.Errorf("반례 %d바이트를 남김, want %d", len(v.Counterexample), len(c.want))
+			}
 		})
 	}
 }

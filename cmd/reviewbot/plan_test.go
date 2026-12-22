@@ -166,7 +166,7 @@ func (c *planCase) run(t *testing.T) planRun {
 		assertNoFile(t, path)
 	}
 	path = filepath.Join(r.out, "author.md")
-	if r.result.Action == actionFindings && r.result.Audience == policy.AudienceAuthor {
+	if (r.result.Action == actionFindings || r.result.Action == actionRefutedOnly) && r.result.Audience == policy.AudienceAuthor {
 		r.author = readSource(t, path)
 	} else {
 		assertNoFile(t, path)
@@ -661,10 +661,58 @@ func TestPlanGrades(t *testing.T) {
 			!strings.Contains(r.summary, "- withheld `refuted_by_test`: 1") {
 			t.Errorf("review = %+v plan = %+v withheld = %+v", r.review, r.result, r.judged.Withheld)
 		}
-		r = gradedCase(verify.RefutedByTest, "", 0.8).run(t).expect(t, actionNone, reasonNoFindings, false)
-		if !strings.Contains(r.summary, "- withheld `refuted_by_test`: 1") {
-			t.Errorf("summary = %q", r.summary)
+	})
+}
+
+// TestPlanRefutedOnly는 이슈 완료 조건이다. 남은 지적이 없어도 반증으로 뺀 개수는 표시 본문에 남는다.
+func TestPlanRefutedOnly(t *testing.T) {
+	const count = "자동 리뷰 지적 0건. 제외: 테스트로 반증 1건"
+	check := func(t *testing.T, r planRun) {
+		t.Helper()
+		if !r.result.Result || r.result.Accepted != 0 || r.result.Withheld[policy.ReasonRefutedByTest] != 1 ||
+			len(r.judged.Accepted) != 0 || !strings.Contains(r.summary, "- withheld `refuted_by_test`: 1") {
+			t.Errorf("plan = %+v judged = %+v summary = %q", r.result, r.judged, r.summary)
 		}
+	}
+	t.Run("everyone", func(t *testing.T) {
+		r := gradedCase(verify.RefutedByTest, "", 0.8).run(t).expect(t, actionRefutedOnly, reasonRefuted, true)
+		check(t, r)
+		want := "<!-- reviewbot:v1 kind=refuted_only head=" + headSHA + " -->\n" + count
+		if r.review.Body != want || len(r.review.Comments) != 0 || r.review.Event != "COMMENT" {
+			t.Errorf("review = %+v", r.review)
+		}
+	})
+	t.Run("author", func(t *testing.T) {
+		c := gradedCase(verify.RefutedByTest, "", 0.8)
+		c.reviewRules = authorCase().reviewRules
+		r := c.run(t).expect(t, actionRefutedOnly, reasonRefuted, false)
+		check(t, r)
+		if want := "## 작성자용 자동 리뷰\n\nPR 대화에는 올리지 않은 결과입니다.\n\n" + count + "\n"; r.author != want {
+			t.Errorf("author.md = %q", r.author)
+		}
+	})
+	// 나머지가 기존 댓글과 중복이라 빠져도 반증 개수는 남는다.
+	t.Run("rest_duplicate", func(t *testing.T) {
+		c := gradedCase(verify.RefutedByTest, "", 0.8)
+		c.findings = append(c.findings, modelFinding(3, 3, "low", 0.9, "이미 단 지적"))
+		c.comments = []apiComment{botComment(41, 3, 3, "이미 단 지적")}
+		r := c.run(t).expect(t, actionRefutedOnly, reasonRefuted, true)
+		check(t, r)
+		if !strings.HasSuffix(r.review.Body, "\n자동 리뷰 지적 0건. 제외: 중복 1건, 테스트로 반증 1건") {
+			t.Errorf("body = %q", r.review.Body)
+		}
+	})
+	// 같은 head에 두 번 올리지 않는다. 반증 표시가 먼저 올라가도 나중 실행의 지적은 막지 않는다.
+	t.Run("already_posted", func(t *testing.T) {
+		posted := []apiReview{botReview("<!-- reviewbot:v1 kind=refuted_only head=" + headSHA + " -->\n" + count)}
+		c := gradedCase(verify.RefutedByTest, "", 0.8)
+		c.reviews = posted
+		if r := c.run(t).expect(t, actionRefutedOnly, reasonRefuted, false); !r.result.AlreadyPosted {
+			t.Errorf("plan = %+v", r.result)
+		}
+		c = newPlanCase()
+		c.reviews = posted
+		c.run(t).expect(t, actionFindings, reasonOK, true)
 	})
 }
 
