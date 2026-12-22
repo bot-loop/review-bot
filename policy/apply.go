@@ -16,6 +16,9 @@ const (
 	Question  Form = "question"  // 질문
 )
 
+// ReasonRefutedByTest는 테스트로 반증돼 뺀 지적의 이유다.
+const ReasonRefutedByTest = string(verify.RefutedByTest)
+
 // Item은 규칙을 적용한 지적이다. JSON에서는 finding.Finding의 필드가 그대로 펼쳐진다.
 type Item struct {
 	finding.Finding                    // Severity는 상한·하한 적용 뒤, SeverityRaw는 모델 원값
