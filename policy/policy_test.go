@@ -89,6 +89,9 @@ func TestLoadRejects(t *testing.T) {
 		{"threshold_above_one", noSeverityRules, review("1.1"), "0~1"},
 		{"threshold_nan", noSeverityRules, review(".nan"), "0~1"},
 		{"threshold_type", noSeverityRules, review("high"), reviewFile},
+		{"empty_glob", rule(`{paths: [""], max: low}`), goodReview, "빈 패턴"},
+		// 해석 오류에 인용되는 값의 줄바꿈도 한 줄이 되어야 한다.
+		{"multiline_value", `version: "a\nb"` + "\n", goodReview, "!!str `a b`"},
 		{"review_no_duplicate", noSeverityRules, question("0.7"), "similarity_at_least"},
 		{"review_no_similarity", noSeverityRules, question("0.7") + "duplicate: {}\n", "similarity_at_least"},
 		{"similarity_zero", noSeverityRules, duplicate("0"), "1 이하"},

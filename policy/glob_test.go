@@ -42,7 +42,7 @@ func TestGlobMatch(t *testing.T) {
 }
 
 func TestGlobRejectsBadPattern(t *testing.T) {
-	for _, pattern := range []string{"[", "a[", "[]a]", `a\`, `ok/b\`, "ok/["} {
+	for _, pattern := range []string{"", "[", "a[", "[]a]", `a\`, `ok/b\`, "ok/["} {
 		if _, err := compileGlob(pattern); err == nil {
 			t.Errorf("%q: 오류여야 한다", pattern)
 		}

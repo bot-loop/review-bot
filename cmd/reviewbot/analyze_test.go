@@ -30,6 +30,7 @@ func finderRules(maxInput, timeout int) string {
 type analyzeCase struct {
 	contextDir, review, provider, key string
 	reply                             modeltest.Reply
+	runOut                            string // 비면 --out 옆의 finder.json
 }
 
 func handwritten(t *testing.T) string {
@@ -73,6 +74,9 @@ func (c *analyzeCase) analyze(t *testing.T) analyzeRun {
 	writeFile(t, rules, "severity.yaml", "version: 1\nrules: []\n")
 	writeFile(t, rules, "review.yaml", c.review)
 	out, runOut := filepath.Join(dir, "findings.json"), filepath.Join(dir, "finder.json")
+	if c.runOut != "" {
+		runOut = c.runOut
+	}
 	client := &modeltest.Client{Replies: []modeltest.Reply{c.reply}}
 	factory := func(provider, key string) (model.Client, error) {
 		if provider != fakeProvider {
@@ -272,6 +276,17 @@ func TestAnalyzeMissingInputFile(t *testing.T) {
 	}
 	assertNoFile(t, got.out)
 	assertNoFile(t, filepath.Join(filepath.Dir(got.out), "finder.json"))
+}
+
+// run 파일을 못 쓰면 이미 쓴 지적 파일도 남기지 않는다.
+func TestAnalyzeRunOutWriteFailure(t *testing.T) {
+	c := newAnalyzeCase(t)
+	c.runOut = filepath.Join(t.TempDir(), "missing", "finder.json")
+	got := c.analyze(t)
+	if got.code != 2 || len(got.client.Requests) != 1 {
+		t.Errorf("code=%d requests=%d stderr=%q", got.code, len(got.client.Requests), got.stderr)
+	}
+	assertNoFile(t, got.out)
 }
 
 func TestAnalyzeDoesNotLogModelText(t *testing.T) {

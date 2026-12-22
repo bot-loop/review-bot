@@ -405,6 +405,7 @@ func TestWorkflowCheckCatchesMutations(t *testing.T) {
 		{"record_success_only", "if: ${{ !cancelled() && steps.finder.outcome != 'skipped' }}", "if: ${{ success() }}", ruleRecord},
 		{"record_missing", "      - id: record\n", "      - id: other\n", ruleRecord},
 		{"upload_before_record", "      - id: finder\n", "      - id: upload\n      - id: finder\n", ruleRecordOrder},
+		{"upload_conditional", "        with:\n          name: reviewbot-analysis-", "        if: ${{ !cancelled() }}\n        with:\n          name: reviewbot-analysis-", ruleRecordOrder},
 		{"prompt_from_base", "--prompt tool/prompts/finder.md", "--prompt base/prompts/finder.md", rulePrompt},
 		{"verifier_key_in_finder", keyEnv, "          MODEL_API_KEY: ${{ secrets.verifier_api_key }}\n", ruleSecrets},
 		{"finder_key_in_verifier", "${{ secrets.verifier_api_key }}", "${{ secrets.model_api_key }}", ruleSecrets},
