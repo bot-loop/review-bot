@@ -177,9 +177,8 @@ func find(a analyzeArgs, newClient clientFunc, run *model.Run) ([]byte, *stageFa
 		Model: a.model, System: string(prompt), User: modelInput(base.Rules, files["review.diff"]),
 		MaxOutputTokens: limits.MaxOutputTokens,
 	}
-	// 일부만 보내지 않는다. 앞부분만 본 결과를 전체 리뷰로 읽게 된다.
-	if len(req.System)+len(req.User) > limits.MaxInputBytes {
-		return stop(statusFailure, runInputTooLarge, fmt.Sprintf("입력이 한도(%d바이트)를 넘었다", limits.MaxInputBytes))
+	if failure := inputLimit(req, limits); failure != nil {
+		return nil, failure, nil
 	}
 	key := os.Getenv(modelKeyEnv)
 	if key == "" {
@@ -192,6 +191,34 @@ func find(a analyzeArgs, newClient clientFunc, run *model.Run) ([]byte, *stageFa
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(limits.TimeoutSeconds)*time.Second)
 	defer cancel()
+	reply, failure := callModel(ctx, client, req, maxFindingsBytes, run)
+	if failure != nil {
+		return nil, failure, nil
+	}
+	text, _, failure := parseReply(reply)
+	if failure != nil {
+		return nil, failure, nil
+	}
+	return []byte(text), nil, nil
+}
+
+// inputLimit은 입력이 한도를 넘으면 실패다. 일부만 보내지 않는다. 앞부분만 본 결과를 전체 리뷰로 읽게 된다.
+func inputLimit(req model.Request, limits policy.Finder) *stageFailure {
+	if len(req.System)+len(req.User) <= limits.MaxInputBytes {
+		return nil
+	}
+	return &stageFailure{
+		status: statusFailure, reason: runInputTooLarge,
+		message: fmt.Sprintf("입력이 한도(%d바이트)를 넘었다", limits.MaxInputBytes),
+	}
+}
+
+// callModel은 모델을 한 번 부르고 run에 토큰, 비용, 응답 모델을 채운다.
+// 시간 초과, 호출 오류, 잘림, maxBytes 초과는 stageFailure로 돌려준다.
+func callModel(ctx context.Context, client model.Client, req model.Request, maxBytes int, run *model.Run) (string, *stageFailure) {
+	stop := func(status, reason, message string) (string, *stageFailure) {
+		return "", &stageFailure{status: status, reason: reason, message: message}
+	}
 	run.Calls = 1
 	resp, err := client.Generate(ctx, req)
 	if err != nil {
@@ -206,14 +233,22 @@ func find(a analyzeArgs, newClient clientFunc, run *model.Run) ([]byte, *stageFa
 	if resp.Truncated {
 		return stop(statusUndecidable, runTruncated, "응답이 출력 한도에서 잘렸다")
 	}
-	if len(resp.Text) > maxFindingsBytes {
+	if len(resp.Text) > maxBytes {
 		return stop(statusUndecidable, runOutputTooLarge, "응답이 크기 한도를 넘었다")
 	}
-	text := strings.TrimSpace(resp.Text)
-	if _, err := finding.DecodeFile(strings.NewReader(text)); err != nil {
-		return stop(statusUndecidable, runNotJSON, `응답이 {"findings":[…]} JSON이 아니다`)
+	return resp.Text, nil
+}
+
+// parseReply는 지적 모델의 응답에서 앞뒤 공백을 떼고 지적 파일로 해석한다.
+func parseReply(reply string) (string, finding.File, *stageFailure) {
+	text := strings.TrimSpace(reply)
+	file, err := finding.DecodeFile(strings.NewReader(text))
+	if err != nil {
+		return "", finding.File{}, &stageFailure{
+			status: statusUndecidable, reason: runNotJSON, message: `응답이 {"findings":[…]} JSON이 아니다`,
+		}
 	}
-	return []byte(text), nil, nil
+	return text, file, nil
 }
 
 // modelInput은 base의 규칙 파일과 diff를 구간으로 나눠 잇는다.

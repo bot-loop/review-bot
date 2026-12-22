@@ -23,10 +23,14 @@ const (
 	verifiedBySource = "bot.verified_by_source"
 )
 
-// 리뷰 실행을 다시 채점하는 데 필요한 속성. record.Span.Validate는 요구하지 않는다.
-var reviewRequired = []string{
-	record.Repository, record.PRNumber, record.ReviewSHA, record.PromptVersion, record.RuleVersion,
-}
+// 실행을 다시 채점하는 데 필요한 속성. record.Span.Validate는 요구하지 않는다.
+// 정답 사례의 실행은 PR 번호가 없다.
+var (
+	reviewRequired = []string{
+		record.Repository, record.PRNumber, record.ReviewSHA, record.PromptVersion, record.RuleVersion,
+	}
+	evalRequired = slices.DeleteFunc(slices.Clone(reviewRequired), func(k string) bool { return k == record.PRNumber })
+)
 
 // Run은 리뷰 실행 한 번의 사실이다. 빈 값은 속성에 넣지 않는다.
 type Run struct {
@@ -49,7 +53,7 @@ type Run struct {
 // Span은 r을 record.Span으로 만들고 검사한다. 하나라도 어긋나면 span 없이 오류를 돌려준다.
 func Span(r Run) (record.Span, error) {
 	s := attrs(r)
-	if err := errors.Join(append(requiredErrors(s), s.Validate(external(r.InternalProviders, r.Provider)))...); err != nil {
+	if err := errors.Join(append(requiredErrors(s, reviewRequired), s.Validate(external(r.InternalProviders, r.Provider)))...); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -92,25 +96,12 @@ func ModelRun(r Run, stages ...model.Run) (record.Run, error) {
 		providers = append(providers, st.Provider)
 		inputTokens += st.InputTokens
 		outputTokens += st.OutputTokens
-		step := record.Span{
-			record.ProviderName:    st.Provider,
-			record.RequestModel:    st.RequestModel,
-			record.InputTokens:     st.InputTokens,
-			record.OutputTokens:    st.OutputTokens,
-			record.LatencyMs:       st.EndedAt.Sub(st.StartedAt).Milliseconds(),
-			record.PromptVersion:   st.PromptVersion,
-			record.ExecutionStatus: st.Status,
-		}
-		if st.ResponseModel != "" {
-			step[record.ResponseModel] = st.ResponseModel
-		}
 		if st.CostUSD == nil {
 			costKnown = false
 		} else {
 			cost += *st.CostUSD
-			step[record.CostUSD] = *st.CostUSD
 		}
-		out.Steps = append(out.Steps, record.Step{Name: st.Stage, Start: st.StartedAt, End: st.EndedAt, Attrs: step})
+		out.Steps = append(out.Steps, modelStep(st))
 	}
 
 	out.Attrs = attrs(r)
@@ -134,11 +125,55 @@ func ModelRun(r Run, stages ...model.Run) (record.Run, error) {
 		out.Attrs[record.Unverified] = count(verify.Unverified)
 		out.Attrs[record.Refuted] = count(verify.RefutedByTest)
 	}
-	errs := append(requiredErrors(out.Attrs), out.Validate(external(r.InternalProviders, providers...)))
+	errs := append(requiredErrors(out.Attrs, reviewRequired), out.Validate(external(r.InternalProviders, providers...)))
 	if err := errors.Join(errs...); err != nil {
 		return none, err
 	}
 	return out, nil
+}
+
+// EvalRun은 정답 사례 하나의 모델 호출 기록이다. PR 번호를 요구하지 않는다.
+// r의 Trigger, Status, PromptVersion, RuleVersion, Provider, PRNumber는 쓰지 않는다. 호출과 사례에서 정한다.
+func EvalRun(r Run, caseName string, st model.Run) (record.Run, error) {
+	var none record.Run
+	if st.Calls == 0 {
+		return none, errors.New("부르지 않은 모델은 기록하지 않는다")
+	}
+	r.Trigger, r.PRNumber = "human", 0
+	r.Status, r.PromptVersion, r.RuleVersion, r.Provider = st.Status, st.PromptVersion, st.RuleVersion, st.Provider
+	out := record.Run{Attrs: attrs(r), Start: st.StartedAt, End: st.EndedAt, Steps: []record.Step{modelStep(st)}}
+	out.Attrs[record.TaskKey] = "goldset/" + caseName
+	out.Attrs[record.ExpectedSource] = "human"
+	out.Attrs[record.LatencyMs] = st.EndedAt.Sub(st.StartedAt).Milliseconds()
+	out.Attrs[record.InputTokens], out.Attrs[record.OutputTokens] = st.InputTokens, st.OutputTokens
+	if st.CostUSD != nil {
+		out.Attrs[record.CostUSD] = *st.CostUSD
+	}
+	errs := append(requiredErrors(out.Attrs, evalRequired), out.Validate(external(r.InternalProviders, st.Provider)))
+	if err := errors.Join(errs...); err != nil {
+		return none, err
+	}
+	return out, nil
+}
+
+// modelStep은 모델 호출 하나의 단계다. 모르는 값은 넣지 않는다.
+func modelStep(st model.Run) record.Step {
+	step := record.Span{
+		record.ProviderName:    st.Provider,
+		record.RequestModel:    st.RequestModel,
+		record.InputTokens:     st.InputTokens,
+		record.OutputTokens:    st.OutputTokens,
+		record.LatencyMs:       st.EndedAt.Sub(st.StartedAt).Milliseconds(),
+		record.PromptVersion:   st.PromptVersion,
+		record.ExecutionStatus: st.Status,
+	}
+	if st.ResponseModel != "" {
+		step[record.ResponseModel] = st.ResponseModel
+	}
+	if st.CostUSD != nil {
+		step[record.CostUSD] = *st.CostUSD
+	}
+	return record.Step{Name: st.Stage, Start: st.StartedAt, End: st.EndedAt, Attrs: step}
 }
 
 func attrs(r Run) record.Span {
@@ -179,9 +214,9 @@ func external(internal []string, providers ...string) []string {
 	return out
 }
 
-func requiredErrors(s record.Span) []error {
+func requiredErrors(s record.Span, keys []string) []error {
 	var errs []error
-	for _, k := range reviewRequired {
+	for _, k := range keys {
 		if _, ok := s[k]; !ok {
 			errs = append(errs, fmt.Errorf("리뷰 필수 속성 없음: %s", k))
 		}

@@ -1,0 +1,9 @@
+version: 1
+approved_by: []          # 확정한 사람이 없는 초안
+findings:
+  - id: nil-response
+    path: app/client.go
+    start_line: 12
+    end_line: 13
+    category: correctness
+    note: 오류를 확인하기 전에 응답을 씀

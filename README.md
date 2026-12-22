@@ -32,7 +32,7 @@
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
 | `.github/workflows/review.yml` | 재사용 리뷰 워크플로(test·analyze·publish job 분리) | 있음. 연결한 모델 제공자가 없어 analyze job은 실패 |
-| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `score`, `sample`, `labels` | 있음 |
+| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `score`, `sample`, `labels`, `eval` | 있음 |
 | `finding/` | 지적 형식과 검사 | 있음 |
 | `model/` | 모델 호출 인터페이스, 실행 기록 형식, 테스트용 가짜. 제공자 어댑터는 계획 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span`·`record.Run` 생성과 파일 기록 | 있음 |
@@ -44,7 +44,8 @@
 | `weekly/` | ISO 주, 주간 기록 형식, 라벨 파일 검사, 라벨링 표본 | 있음 |
 | `records/` | 주간 기록(`<주>.json`) | 폴더만 있음. 만드는 명령은 계획(#17) |
 | `labels/` | 사람이 단 지적 판정 라벨(`<주>.yaml`) | 있음. 아직 라벨 파일 없음 |
-| `goldset/` | 정답 PR 세트 | 계획 |
+| `eval/` | 정답 사례 읽기, 지적 대조, 짝 비교 | 있음 |
+| `goldset/` | 정답 PR 세트 | 형식 설명만 있음. 사례는 사람이 확정해 추가(#14) |
 | `examples/caller.yml` | 호출 저장소용 진입 워크플로 예시 | 있음 |
 | `scripts/` | publish job의 PR 읽기, 워크플로 검사 | 있음 |
 | `docs/` | 설계 메모, 측정 결과 | `design/` 있음 |
@@ -338,6 +339,21 @@ reviewbot labels --labels labels --records records [--changed-by <GitHub 계정 
 - `--changed-by`: 라벨 폴더를 바꾼 PR 작성자의 `user.type`. `User`나 빈 값이 아니면 실패한다. CI가 채운다
 - 종료 코드: 0 완료, 1 검사 실패(그 주의 기록 파일 없음, 이미 있는 `--out` 포함), 2 사용법·파일 입출력(라벨·기록 폴더 없음, `sample`의 기록 파일 없음 포함)
 
+## 평가
+
+모델·프롬프트 교체 전후를 정답 PR 세트에서 짝지어 비교한다. 사례와 설정 파일 형식은 [goldset/README.md](goldset/README.md), 계약은 [v0.2.md](docs/design/v0.2.md)의 #13 절이다.
+
+```sh
+reviewbot eval --goldset goldset --config a.yaml --config b.yaml --runs 2 --out <새 폴더>
+```
+
+- 사례 × 회차 × 설정(A, B 순)마다 지적 모델을 한 번 부른다. 입력은 `analyze`와 같은 함수로 만들고 저장소 규칙 구간은 비운다
+- 검사기를 통과한 지적만 기대 지적과 대조한다. 경로가 같고 줄이 겹치는 짝을 겹침 비율 순으로 하나씩 정한다
+- `eval.json`, `eval.md`, `runs.jsonl`(모델 호출마다 `record.Run` 한 줄)을 만든다. 평균 하나로 합치지 않고 모델이 쓴 본문은 넣지 않는다
+- 비교 값은 `b_better`, `a_better`, `overlap`, `undecidable`이다. 실패한 회차의 개수는 `null`이다
+- `bot.data_scope`는 `internal`로 남긴다. 고객 데이터를 정답 사례로 만들지 않는다
+- `bot.version`은 빌드의 커밋이고 빌드 정보에 없으면 `unknown`이다
+
 ## 검증
 
 ```sh
@@ -383,4 +399,8 @@ bash scripts/lint-workflows.sh
 - 못 함: GitHub가 `＠`를 멘션으로 처리하지 않는지, `&lt;`·`&amp;#64;`가 화면에 어떻게 보이는지. 테스트 저장소 PR 댓글로 확인해야 한다
 - 못 함: GitHub PR `.diff`와 `git diff` 출력의 차이(이름 바꿈 표기, 바이너리 줄). 테스트 데이터는 `git diff` 기준이다
 - `severity` 네 단계와 `category` 형식은 `bot-record`에 정의가 없어 이 저장소에서 정했다. 집계 전에 바꾸려면 지금 정해야 한다
+- 확인: `eval`·`reviewbot eval`의 단위 테스트(지어낸 사례 둘, 가짜 클라이언트), 안전장치를 하나씩 빼면 해당 테스트가 실패함
+- 못 함: 실제 모델로 잰 탐지 수와 회차 사이의 흔들림. 2회 반복으로 충분한지
+- 못 함: 검증 모델까지 포함한 비교. `eval`은 지적 단계만 비교한다
+- 못 함: 사례의 라이선스 표기가 맞는지. 사람이 확인한다
 - 모델 제공자 어댑터는 구현 전이다. 놓침은 후보 탐지와 사람 라벨 형식까지만 있고 집계는 없다
