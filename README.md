@@ -30,13 +30,14 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `.github/workflows/review.yml` | 재사용 리뷰 워크플로(test·analyze·publish job 분리) | 있음. `reviewbot analyze`가 없어 analyze job은 실패 |
-| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `plan`, `score` | 있음 |
+| `.github/workflows/review.yml` | 재사용 리뷰 워크플로(test·analyze·publish job 분리) | 있음. 연결한 모델 제공자가 없어 analyze job은 실패 |
+| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `plan`, `score` | 있음 |
 | `finding/` | 지적 형식과 검사 | 있음 |
-| `runrecord/` | 실행 한 번의 `record.Span` 생성과 파일 기록 | 있음 |
-| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도 설정 | 있음 |
+| `model/` | 모델 호출 인터페이스, 실행 기록 형식, 테스트용 가짜. 제공자 어댑터는 계획 | 있음 |
+| `runrecord/` | 실행 한 번의 `record.Span`·`record.Run` 생성과 파일 기록 | 있음 |
+| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적 모델 호출 한도 설정 | 있음 |
 | `policy/` | 규칙 파일 읽기, 심각도·표현·중복 판정 | 있음 |
-| `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | 계획 |
+| `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | `finder.md` 있음 |
 | `score/` | 반영·Outdated 계산. 놓침은 계획 | 있음 |
 | `goldset/` | 정답 PR 세트 | 계획 |
 | `examples/caller.yml` | 호출 저장소용 진입 워크플로 예시 | 있음 |
@@ -68,7 +69,7 @@
 [examples/caller.yml](examples/caller.yml)을 호출 저장소의 `.github/workflows/`에 복사한다. 계약은 [docs/design/tasks/rb-7.md](docs/design/tasks/rb-7.md)와 [docs/design/v0.1-rules.md](docs/design/v0.1-rules.md)에 있다. 두 문서가 다르면 v0.1-rules.md를 따른다.
 
 - `uses:`의 0 40개는 이 저장소 main의 커밋 SHA로 바꾼다. 그대로 두면 실행이 실패한다
-- 지금은 `reviewbot analyze`(#5)가 없어 호출한 실행이 analyze job에서 실패한다
+- 지금은 연결한 모델 제공자가 없어(#4) 어떤 `model_provider`를 줘도 analyze job이 `unknown_provider`로 실패한다
 - 호출 job에는 `contents: read`와 `pull-requests: write`를 준다
 - 이벤트는 `pull_request`만 된다. 다른 이벤트로 부르면 test job이 실패한다
 - 포크 PR과 Dependabot PR은 자동 리뷰 대상이 아니다. 사람 검토 표시도 붙지 않는다
@@ -76,6 +77,7 @@
 
 | 이름 | 필수 | 뜻 |
 |---|---|---|
+| `model_provider` | 예 | 지적 모델 제공자 |
 | `model` | 예 | 지적 모델 이름 |
 | `data_scope` | 예 | `internal` 또는 `customer`. `customer`면 모델 호출 전에 실패 |
 | `test_command` | 아니요 | test job이 실행할 명령. 비우면 실행하지 않음 |
@@ -87,7 +89,7 @@
 - 모델 키는 이 용도로만 발급하고 지출 상한을 설정
 - 리뷰 실행이 없는 PR은 사람이 확인
 
-공개 저장소에서는 읽기 권한자가 실행 artifact를 받을 수 있다. 게시하지 않은 지적도 여기 남는다. 분석 artifact는 7일, 판정 결과(`reviewbot-result-pr<번호>`)는 30일 보관한다.
+공개 저장소에서는 읽기 권한자가 실행 artifact를 받을 수 있다. 게시하지 않은 지적도 여기 남는다. 분석 artifact는 7일, 실행 기록(`reviewbot-record-pr<번호>`)과 판정 결과(`reviewbot-result-pr<번호>`)는 30일 보관한다.
 
 ## 다른 저장소와 연결
 
@@ -168,7 +170,7 @@ publish job의 `reviewbot plan --rules <폴더>`가 `rules/`를 읽어 적용한
 
 ## 실행 기록
 
-`reviewbot record`는 실행 한 번을 `bot-record`의 `record.Span`으로 만들어 검사하고 JSON 한 줄로 붙인다. OTLP 송신과 정의·예산 등록은 아직 없다(bot-loop/bot-runtime#41).
+`reviewbot record`는 실행 한 번을 `bot-record`의 `record.Span`으로 만들어 검사하고 JSON 한 줄로 붙인다. 리뷰 워크플로는 `--model-runs`를 써서 `record.Run` 한 줄(실행 속성과 모델 단계)을 남긴다. OTLP 송신과 정의·예산 등록은 아직 없다(bot-loop/bot-runtime#41).
 
 ```sh
 reviewbot record --bot-version <판> --trigger <human|schedule|interject|bot> \
@@ -182,12 +184,34 @@ reviewbot record --bot-version <판> --trigger <human|schedule|interject|bot> \
 - `record.Span.Validate`의 필수 속성에 더해 `bot.repository`, `bot.pr_number`, `bot.review_sha`, `bot.prompt_version`, `bot.rule_version`도 필수
 - 고객 데이터(`--data-scope customer`)는 `--provider`가 `--internal-providers`에 없으면 검사 실패
 - `--out` 기본값은 `out/spans.jsonl`. 폴더가 없으면 만든다
+- `--model-runs <폴더>`: `finder.json`은 필수, `verifier.json`은 있으면 읽는다. `--status`, `--prompt-version`, `--rule-version`, `--provider`는 함께 줄 수 없다(종료 코드 2). 토큰 합계와 지연을 더하고, 비용은 모든 단계가 알 때만 적는다. 모델을 부르지 않은 단계는 `steps`에 넣지 않는다
 
 | 종료 코드 | 경우 |
 |---|---|
 | 0 | 한 줄 기록 |
 | 1 | 검사 실패. stderr에 걸린 항목을 모두 남기고 파일에는 쓰지 않는다 |
 | 2 | 사용법, 파일 쓰기 실패 |
+
+## 지적 생성
+
+`reviewbot analyze`는 `context`가 만든 폴더의 base 규칙과 diff로 모델을 한 번 부른다. `test.json`은 읽지 않는다. 프롬프트는 `prompts/finder.md`이고 판은 내용 SHA-256 앞 12자다.
+
+```sh
+MODEL_API_KEY=… reviewbot analyze --context <폴더> --provider <이름> --model <이름> \
+  --rules <폴더> --prompt <파일> --out <findings.json> --run-out <run.json>
+```
+
+- 연결한 제공자가 아직 없어 지금은 모든 호출이 `unknown_provider`로 끝난다(#4 뒤 어댑터 추가)
+- 성공이 아니면 `--out`을 만들지 않는다. 종료 코드 2가 아니면 `--run-out`은 항상 쓴다
+- 입력(프롬프트와 조립한 입력)이 `finder.max_input_bytes`를 넘으면 일부만 보내지 않고 실패한다
+
+| `status` | `reason` | 조건 | 종료 코드 |
+|---|---|---|---|
+| `success` | 빈 값 | 지적 파일을 씀(0건 포함) | 0 |
+| `undecidable` | `not_json`, `truncated`, `output_too_large` | 응답이 `{"findings":[…]}`가 아님(코드 울타리 포함), 출력 한도에서 잘림, 1MiB 초과 | 1 |
+| `timeout` | `timeout` | `finder.timeout_seconds` 초과 | 1 |
+| `failure` | `call_failed` | 그 밖의 호출 오류 | 1 |
+| `failure` | `unknown_provider`, `no_api_key`, `input_too_large`, `data_scope`, `bad_input` | 호출 전에 멈춤. `bad_input`은 읽은 입력·규칙 파일을 해석할 수 없음 | 1 |
 
 ## 채점
 
@@ -260,7 +284,10 @@ bash scripts/lint-workflows.sh
 - 확인: `finding`·`cmd/reviewbot`의 단위 테스트(`go test -race ./...`), `git diff`로 만든 diff에 CLI 실행, 이유 코드 17개를 하나씩 빼면 해당 테스트가 실패함, `Sanitize` 퍼징 2분
 - 확인: `runrecord`·`record` 명령의 단위 테스트. 기록한 줄을 `bot-record`의 해석기로 다시 읽어 `Validate` 통과
 - 확인: `score`의 단위 테스트. 고정 git 저장소로 반영·미반영·줄 이동·파일 삭제, 봇 지적과 사람 댓글의 작성 주체 구분, 7일 창 경계
-- 못 함: Actions에서 `record` 실행(리뷰 워크플로가 아직 `record`를 부르지 않음)
+- 확인: `analyze`의 단위 테스트(손으로 쓴 응답과 가짜 클라이언트), `analyze` → `validate` 연결, `--model-runs` 기록
+- 못 함: 실제 모델 호출. 코드 울타리 없이 JSON만 내는 비율, 줄 번호 정확도, 토큰·시간 한도가 맞는지
+- 못 함: 모델이 diff 안의 지시를 따르지 않는지. 구간 표식은 입력을 구분할 뿐 주입을 막지 못한다
+- 못 함: Actions에서 `analyze`와 `record` 실행
 - 확인: `context`·`plan`·워크플로 파일 검사의 단위 테스트, actionlint(shellcheck 포함)·zizmor 1.33.1, 닫힌 PR에 `fetch-pr.sh`와 `plan` 실행
 - 못 함: `review.yml`을 GitHub에서 호출부터 게시까지 실행. 확인할 항목은 설계 문서 「확인한 것과 확인 못 한 것」에 있고 #9에서 확인
 - 못 함: 리뷰 게시 API가 `review.json`을 받는지. 쓰기 요청을 보내지 않음
@@ -270,4 +297,4 @@ bash scripts/lint-workflows.sh
 - 못 함: GitHub가 `＠`를 멘션으로 처리하지 않는지, `&lt;`·`&amp;#64;`가 화면에 어떻게 보이는지. 테스트 저장소 PR 댓글로 확인해야 한다
 - 못 함: GitHub PR `.diff`와 `git diff` 출력의 차이(이름 바꿈 표기, 바이너리 줄). 테스트 데이터는 `git diff` 기준이다
 - `severity` 네 단계와 `category` 형식은 `bot-record`에 정의가 없어 이 저장소에서 정했다. 집계 전에 바꾸려면 지금 정해야 한다
-- 지적 생성(`analyze`), 검증, 놓침 계산은 구현 전이다
+- 모델 제공자 어댑터, 검증, 놓침 계산은 구현 전이다

@@ -384,3 +384,67 @@ func TestRunContextPlanWired(t *testing.T) {
 		}
 	}
 }
+
+const finderRunFile = `{"version":1,"stage":"finder","status":"failure","reason":"unknown_provider","provider":"p","request_model":"m",` +
+	`"response_model":"","prompt_version":"p1","rule_version":"r1","started_at":"2000-01-01T00:00:00Z",` +
+	`"ended_at":"2000-01-01T00:00:01Z","calls":0,"input_tokens":0,"output_tokens":0,"cost_usd":null}`
+
+func modelRunArgs(runs, out string, extra ...string) []string {
+	return append([]string{
+		"record", "--bot-version", "0123abc", "--trigger", "human", "--data-scope", "internal",
+		"--repository", "example/repo", "--pr", "7", "--review-sha", "deadbeef", "--model-runs", runs, "--out", out,
+	}, extra...)
+}
+
+func TestRecordModelRunsCommand(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "finder.json", finderRunFile)
+	out := filepath.Join(dir, "runs.jsonl")
+	if code, _, stderr := exec(t, modelRunArgs(dir, out)...); code != 0 {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := record.DecodeRun(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Attrs[record.ExecutionStatus] != "failure" || run.Attrs[record.LatencyMs] != int64(1000) || len(run.Steps) != 0 {
+		t.Errorf("run = %+v", run)
+	}
+}
+
+func TestRecordModelRunsErrors(t *testing.T) {
+	cases := []struct {
+		name, finder, verifier string
+		extra                  []string
+		want                   int
+	}{
+		{"status_twice", finderRunFile, "", []string{"--status", "success"}, 2},
+		{"prompt_twice", finderRunFile, "", []string{"--prompt-version", "p"}, 2},
+		{"rule_twice", finderRunFile, "", []string{"--rule-version", "r"}, 2},
+		{"provider_twice", finderRunFile, "", []string{"--provider", "p"}, 2},
+		{"no_finder", "", finderRunFile, nil, 2},
+		{"unknown_field", strings.Replace(finderRunFile, "{", `{"extra":1,`, 1), "", nil, 1},
+		{"version_2", strings.Replace(finderRunFile, `"version":1`, `"version":2`, 1), "", nil, 1},
+		{"bad_verifier", finderRunFile, "x", nil, 1},
+		{"invalid", strings.Replace(finderRunFile, `"failure"`, `"ok"`, 1), "", nil, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, body := range map[string]string{"finder.json": c.finder, "verifier.json": c.verifier} {
+				if body != "" {
+					writeFile(t, dir, name, body)
+				}
+			}
+			out := filepath.Join(dir, "runs.jsonl")
+			if code, _, stderr := exec(t, modelRunArgs(dir, out, c.extra...)...); code != c.want {
+				t.Errorf("code=%d want %d stderr=%q", code, c.want, stderr)
+			}
+			assertNoFile(t, out)
+		})
+	}
+}

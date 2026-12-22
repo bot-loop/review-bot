@@ -1,0 +1,1 @@
+{"findings":[{"path":"app/main.go","start_line":3,"end_line":3,"evidence_lines":[3],"body":"오류를 확인하지 않고 값을 씀","counterexample":"","category":"correctness","severity":"medium","confidence":0.8}]}

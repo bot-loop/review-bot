@@ -35,6 +35,9 @@ const (
 	ruleRun         = "run_expression"
 	ruleForbidden   = "forbidden_string"
 	ruleRulesSource = "rules_source"
+	ruleRecord      = "record_always"
+	ruleRecordOrder = "record_order"
+	rulePrompt      = "prompt_source"
 )
 
 var (
@@ -42,7 +45,9 @@ var (
 	secretsRe = regexp.MustCompile(`(?i)\bsecrets\s*[.\[)]`)
 	// run 안의 --rules 값. 줄 잇기(\)와 = 꼴도 읽는다.
 	rulesArgRe = regexp.MustCompile(`(?:^|\s)--?rules(?:=|(?:\s|\\\n)+)(\S*)`)
-	tokenRe    = regexp.MustCompile(`(?i)\bgithub\s*(\.\s*token\b|\[\s*'token')|toJSON\(\s*github\s*\)`)
+	// run 안의 --prompt 값.
+	promptArgRe = regexp.MustCompile(`(?:^|\s)--?prompt(?:=|(?:\s|\\\n)+)(\S*)`)
+	tokenRe     = regexp.MustCompile(`(?i)\bgithub\s*(\.\s*token\b|\[\s*'token')|toJSON\(\s*github\s*\)`)
 
 	jobPermissions = map[string]any{
 		"test":    map[string]any{"contents": "read"},
@@ -184,11 +189,41 @@ func checkReviewWorkflow(src []byte) []string {
 			fail(ruleUses)
 		}
 		steps, _ := job["steps"].([]any)
+		if name == "analyze" {
+			checkRecordSteps(steps, fail)
+		}
 		for _, s := range steps {
 			checkStep(name, asMap(s), fail)
 		}
 	}
 	return bad
+}
+
+// checkRecordSteps는 모델 호출이 실패해도 기록하고, 기록한 뒤에만 분석 결과를 올리는지 본다.
+func checkRecordSteps(steps []any, fail func(string)) {
+	record, upload := -1, -1
+	for i, s := range steps {
+		switch step := asMap(s); step["id"] {
+		case "record":
+			record = i
+			if step["if"] != "${{ !cancelled() && steps.finder.outcome != 'skipped' }}" {
+				fail(ruleRecord)
+			}
+		case "upload":
+			if upload < 0 {
+				upload = i
+			}
+			if _, ok := step["if"]; ok {
+				fail(ruleRecordOrder)
+			}
+		}
+	}
+	if record < 0 {
+		fail(ruleRecord)
+	}
+	if upload < record {
+		fail(ruleRecordOrder)
+	}
 }
 
 func checkStep(job string, step map[string]any, fail func(string)) {
@@ -197,6 +232,11 @@ func checkStep(job string, step map[string]any, fail func(string)) {
 			fail(ruleRun)
 		}
 		// 규칙은 도구 커밋에서만 읽는다. 호출 저장소의 rules/는 PR이 바꿀 수 있다.
+		for _, m := range promptArgRe.FindAllStringSubmatch(run, -1) {
+			if m[1] != "tool/prompts/finder.md" {
+				fail(rulePrompt)
+			}
+		}
 		for _, m := range rulesArgRe.FindAllStringSubmatch(run, -1) {
 			if m[1] != "tool/rules" {
 				fail(ruleRulesSource)
@@ -270,6 +310,17 @@ func TestReviewWorkflowRulesSource(t *testing.T) {
 	}
 }
 
+func TestReviewWorkflowRecordsFailure(t *testing.T) { assertRules(t, ruleRecord) }
+
+func TestReviewWorkflowRecordBeforeUpload(t *testing.T) { assertRules(t, ruleRecordOrder) }
+
+func TestReviewWorkflowPromptSource(t *testing.T) {
+	assertRules(t, rulePrompt)
+	if !strings.Contains(readSource(t, reviewWorkflow), "--prompt tool/prompts/finder.md") {
+		t.Error("review.yml이 --prompt tool/prompts/finder.md를 넘기지 않는다")
+	}
+}
+
 func TestReviewWorkflowClean(t *testing.T) {
 	if bad := checkReviewWorkflow([]byte(readSource(t, reviewWorkflow))); len(bad) != 0 {
 		t.Errorf("review.yml 위반: %v", bad)
@@ -321,6 +372,10 @@ func TestWorkflowCheckCatchesMutations(t *testing.T) {
 		{"rules_from_base", "--rules tool/rules", "--rules base/rules", ruleRulesSource},
 		{"rules_equals", "--rules tool/rules", "--rules=base/rules", ruleRulesSource},
 		{"rules_next_line", "--rules tool/rules", "--rules \\\n              rules", ruleRulesSource},
+		{"record_success_only", "if: ${{ !cancelled() && steps.finder.outcome != 'skipped' }}", "if: ${{ success() }}", ruleRecord},
+		{"record_missing", "      - id: record\n", "      - id: other\n", ruleRecord},
+		{"upload_before_record", "      - id: finder\n", "      - id: upload\n      - id: finder\n", ruleRecordOrder},
+		{"prompt_from_base", "--prompt tool/prompts/finder.md", "--prompt base/prompts/finder.md", rulePrompt},
 		{"duplicate_key", "    needs: test\n", "    needs: test\n    needs: test\n", ruleYAML},
 		{"anchor", "    needs: test\n", "    needs: &n test\n", ruleYAML},
 	}

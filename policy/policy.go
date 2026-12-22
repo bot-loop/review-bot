@@ -27,6 +27,14 @@ type Rules struct {
 	severity          []severityRule
 	confidenceBelow   float64
 	similarityAtLeast float64
+	finder            Finder
+}
+
+// Finder는 지적 모델 호출의 한도다.
+type Finder struct {
+	MaxInputBytes   int // 시스템 지시와 입력을 합친 바이트
+	MaxOutputTokens int
+	TimeoutSeconds  int
 }
 
 type severityRule struct {
@@ -52,7 +60,15 @@ type reviewDoc struct {
 	Duplicate *struct {
 		SimilarityAtLeast *float64 `yaml:"similarity_at_least"`
 	} `yaml:"duplicate"`
+	Finder *struct {
+		MaxInputBytes   *int `yaml:"max_input_bytes"`
+		MaxOutputTokens *int `yaml:"max_output_tokens"`
+		TimeoutSeconds  *int `yaml:"timeout_seconds"`
+	} `yaml:"finder"`
 }
+
+// maxTimeoutSeconds는 모델 호출 시간 제한의 상한이다.
+const maxTimeoutSeconds = 900
 
 // Load는 dir의 severity.yaml과 review.yaml을 읽는다. 읽기 실패는 *fs.PathError를 감싸고,
 // 그 밖의 오류는 내용이 틀린 것이다. 모든 키가 필수이고 기본값은 없다.
@@ -79,6 +95,9 @@ func Load(dir string) (Rules, error) {
 	if r.similarityAtLeast, err = similarityAtLeast(rev); err != nil {
 		return none, fmt.Errorf("%s: %w", reviewFile, err)
 	}
+	if r.finder, err = finderLimits(rev); err != nil {
+		return none, fmt.Errorf("%s: %w", reviewFile, err)
+	}
 	sum := sha256.Sum256([]byte(string(sevData) + "\x00" + string(revData)))
 	r.version = hex.EncodeToString(sum[:])[:12]
 	return r, nil
@@ -86,6 +105,9 @@ func Load(dir string) (Rules, error) {
 
 // Version은 규칙 판(두 파일 내용의 SHA-256 앞 12자)이다.
 func (r Rules) Version() string { return r.version }
+
+// Finder는 지적 모델 호출의 한도다.
+func (r Rules) Finder() Finder { return r.finder }
 
 func loadFile(dir, name string, v any) ([]byte, error) {
 	data, err := os.ReadFile(filepath.Join(dir, name))
@@ -178,4 +200,17 @@ func similarityAtLeast(doc reviewDoc) (float64, error) {
 		return 0, errors.New("duplicate.similarity_at_least는 0보다 크고 1 이하여야 한다")
 	}
 	return v, nil
+}
+
+// finderLimits는 checkVersion을 지난 문서에서 지적 모델의 한도를 읽는다.
+func finderLimits(doc reviewDoc) (Finder, error) {
+	in := doc.Finder
+	if in == nil || in.MaxInputBytes == nil || in.MaxOutputTokens == nil || in.TimeoutSeconds == nil {
+		return Finder{}, errors.New("finder의 max_input_bytes, max_output_tokens, timeout_seconds가 모두 있어야 한다")
+	}
+	f := Finder{MaxInputBytes: *in.MaxInputBytes, MaxOutputTokens: *in.MaxOutputTokens, TimeoutSeconds: *in.TimeoutSeconds}
+	if f.MaxInputBytes < 1 || f.MaxOutputTokens < 1 || f.TimeoutSeconds < 1 || f.TimeoutSeconds > maxTimeoutSeconds {
+		return Finder{}, fmt.Errorf("finder의 값은 1 이상이고 timeout_seconds는 %d 이하여야 한다", maxTimeoutSeconds)
+	}
+	return f, nil
 }
