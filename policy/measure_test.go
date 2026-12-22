@@ -1,0 +1,101 @@
+package policy
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+const goodMeasure = `version: 1
+followup:
+  fix_titles: ['^fix:']
+  fix_labels: [bug]
+`
+
+func writeRules(t *testing.T, dir, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestShippedMeasure(t *testing.T) {
+	m, err := LoadMeasure("../rules")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signal := func(title string) bool {
+		for _, re := range m.Followup.FixTitles {
+			if re.MatchString(title) {
+				return true
+			}
+		}
+		return false
+	}
+	for title, want := range map[string]bool{
+		"fix: nil 확인":                  true,
+		"Hotfix(api)!: timeout":        true,
+		"줄 번호 계산을 고칩니다 (#3)":           true,
+		"prefix: 이름":                   false,
+		"fixture 저장소를 더합니다":            false,
+		"Revert \"Add feature\" (#12)": false,
+	} {
+		if signal(title) != want {
+			t.Errorf("%q: %v, want %v", title, !want, want)
+		}
+	}
+}
+
+func TestLoadMeasureRejects(t *testing.T) {
+	for name, body := range map[string]string{
+		"version 없음":     "followup:\n  fix_titles: [a]\n  fix_labels: [b]\n",
+		"version 다름":     "version: 2\nfollowup:\n  fix_titles: [a]\n  fix_labels: [b]\n",
+		"followup 없음":    "version: 1\n",
+		"fix_titles 없음":  "version: 1\nfollowup:\n  fix_labels: [b]\n",
+		"fix_labels 없음":  "version: 1\nfollowup:\n  fix_titles: [a]\n",
+		"빈 정규식":          "version: 1\nfollowup:\n  fix_titles: ['']\n  fix_labels: [b]\n",
+		"빈 라벨":           "version: 1\nfollowup:\n  fix_titles: [a]\n  fix_labels: ['']\n",
+		"깨진 정규식":         "version: 1\nfollowup:\n  fix_titles: ['(']\n  fix_labels: [b]\n",
+		"모르는 키":          goodMeasure + "extra: 1\n",
+		"followup 모르는 키": goodMeasure + "  days: 3\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeRules(t, dir, measureFile, body)
+			_, err := LoadMeasure(dir)
+			var pathErr *fs.PathError
+			if err == nil || errors.As(err, &pathErr) {
+				t.Errorf("err = %v, 내용 오류여야 한다", err)
+			}
+		})
+	}
+	var pathErr *fs.PathError
+	if _, err := LoadMeasure(t.TempDir()); !errors.As(err, &pathErr) {
+		t.Errorf("파일 없음: %v", err)
+	}
+}
+
+func TestMeasureDoesNotChangeRuleVersion(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{severityFile, reviewFile} {
+		data, err := os.ReadFile(filepath.Join("../rules", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeRules(t, dir, name, string(data))
+	}
+	version := func() string {
+		r, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Version()
+	}
+	before := version()
+	writeRules(t, dir, measureFile, goodMeasure)
+	if got := version(); got != before {
+		t.Errorf("measure.yaml이 규칙 판을 바꿨다: %s -> %s", before, got)
+	}
+}
