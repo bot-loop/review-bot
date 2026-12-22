@@ -1,12 +1,17 @@
 package policy
 
 import (
+	"errors"
 	"path"
 	"strings"
 )
 
 // compileGlob은 패턴을 '/'로 나누고 조각마다 문법을 확인한다.
 func compileGlob(pattern string) ([]string, error) {
+	// 빈 패턴은 어떤 경로와도 맞지 않아 규칙이 조용히 빠진다.
+	if pattern == "" {
+		return nil, errors.New("빈 패턴")
+	}
 	segs := strings.Split(pattern, "/")
 	for _, s := range segs {
 		if _, err := path.Match(s, ""); err != nil {
