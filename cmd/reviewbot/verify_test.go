@@ -102,7 +102,7 @@ func (c *verifyCase) verify(t *testing.T) verifyRun {
 	writeFile(t, rules, "review.yaml", analyzeReview+
 		"finder:\n  max_input_bytes: 1000\n  max_output_tokens: 100\n  timeout_seconds: 30\n"+
 		fmt.Sprintf("verifier:\n  max_findings: %d\n  max_file_bytes: %d\n  max_output_tokens: 100\n  timeout_seconds: %d\n",
-			c.maxFindings, c.maxBytes, c.timeout))
+			c.maxFindings, c.maxBytes, c.timeout)+testPublishRules)
 	data, err := json.Marshal(map[string]any{"findings": c.findings})
 	if err != nil {
 		t.Fatal(err)
@@ -400,6 +400,20 @@ func TestVerifyFailureNeverPublishesStatement(t *testing.T) {
 	}
 }
 
+// everyoneRules는 저장소의 규칙에서 표시 대상만 everyone으로 바꾼 복사본이다. 게시 본문을 보려는 것이다.
+func everyoneRules(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeFile(t, dir, "severity.yaml", readSource(t, "../../rules/severity.yaml"))
+	shipped := readSource(t, "../../rules/review.yaml")
+	changed := strings.Replace(shipped, "audience: author", "audience: everyone", 1)
+	if changed == shipped {
+		t.Fatal("바꿀 표시 대상이 없다")
+	}
+	writeFile(t, dir, "review.yaml", changed)
+	return dir
+}
+
 // plan은 context와 verify의 출력을 그대로 plan에 넣는다.
 func (c *verifyCase) plan(t *testing.T, got verifyRun) (review, findingResult) {
 	t.Helper()
@@ -418,7 +432,7 @@ func (c *verifyCase) plan(t *testing.T, got verifyRun) (review, findingResult) {
 	out := filepath.Join(t.TempDir(), "plan")
 	code, _, stderr := exec(t, "plan", "--pr-dir", prDir, "--pr", "12", "--base-ref", "main", "--base", c.base, "--head", c.head,
 		"--analysis-artifact", artifactDir(t, data), "--analysis-digest", hex.EncodeToString(sum[:]),
-		"--rules", "../../rules", "--out", out)
+		"--rules", everyoneRules(t), "--out", out)
 	if code != 0 {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}

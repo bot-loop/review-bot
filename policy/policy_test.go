@@ -15,7 +15,9 @@ import (
 
 const (
 	noSeverityRules = "version: 1\nrules: []\n"
-	goodReview      = "version: 1\nquestion:\n  confidence_below: 0.7\nduplicate:\n  similarity_at_least: 0.6\n" + goodFinder + goodVerifier
+	goodReview      = "version: 1\nquestion:\n  confidence_below: 0.7\nduplicate:\n  similarity_at_least: 0.6\n" + goodFinder + goodVerifier + goodPublish + goodRerun
+	goodPublish     = "publish:\n  audience: author\n"
+	goodRerun       = "rerun:\n  max_runs_per_pr: 1\n"
 	goodVerifier    = "verifier:\n  max_findings: 2\n  max_file_bytes: 10\n  max_output_tokens: 5\n  timeout_seconds: 900\n"
 	goodFinder      = "finder:\n  max_input_bytes: 1000\n  max_output_tokens: 100\n  timeout_seconds: 900\n"
 )
@@ -53,6 +55,7 @@ func TestLoadRejects(t *testing.T) {
 		return review("0.7") + goodFinder + "verifier:\n  max_findings: " + findings + "\n  max_file_bytes: " + size +
 			"\n  max_output_tokens: " + output + "\n  timeout_seconds: " + timeout + "\n"
 	}
+	published := review("0.7") + goodFinder + goodVerifier
 	cases := []struct {
 		name, severity, review, want string
 	}{
@@ -105,6 +108,13 @@ func TestLoadRejects(t *testing.T) {
 		{"verifier_zero_output", noSeverityRules, verifier("1", "1", "0", "1"), "1 이상"},
 		{"verifier_zero_timeout", noSeverityRules, verifier("1", "1", "1", "0"), "1 이상"},
 		{"verifier_long_timeout", noSeverityRules, verifier("1", "1", "1", "901"), "900 이하"},
+		{"review_no_publish", noSeverityRules, published + goodRerun, "publish.audience가 없다"},
+		{"publish_no_audience", noSeverityRules, published + "publish: {}\n" + goodRerun, "publish.audience가 없다"},
+		{"audience_unknown", noSeverityRules, published + "publish: {audience: reviewer}\n" + goodRerun, "author나 everyone"},
+		{"audience_empty", noSeverityRules, published + "publish: {audience: \"\"}\n" + goodRerun, "author나 everyone"},
+		{"review_no_rerun", noSeverityRules, published + goodPublish, "max_runs_per_pr이 없다"},
+		{"rerun_no_limit", noSeverityRules, published + goodPublish + "rerun: {}\n", "max_runs_per_pr이 없다"},
+		{"rerun_zero", noSeverityRules, published + goodPublish + "rerun: {max_runs_per_pr: 0}\n", "1 이상"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -164,6 +174,9 @@ func TestShippedRules(t *testing.T) {
 	}
 	if got, want := r.Finder(), (Finder{MaxInputBytes: 524288, MaxOutputTokens: 16000, TimeoutSeconds: 300}); got != want {
 		t.Errorf("finder = %+v, want %+v", got, want)
+	}
+	if r.Audience() != AudienceAuthor || r.MaxRunsPerPR() != 5 {
+		t.Errorf("audience = %q, max_runs_per_pr = %d", r.Audience(), r.MaxRunsPerPR())
 	}
 	want := Verifier{MaxFindings: 20, MaxFileBytes: 262144, MaxOutputTokens: 4000, TimeoutSeconds: 480}
 	if got := r.Verifier(); got != want {

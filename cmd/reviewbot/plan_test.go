@@ -50,7 +50,9 @@ type planCase struct {
 const (
 	testVerifierRules = "verifier:\n  max_findings: 20\n  max_file_bytes: 262144\n  max_output_tokens: 4000\n  timeout_seconds: 30\n"
 	testSeverityRules = "version: 1\nrules: []\n"
-	testReviewRules   = "version: 1\nquestion:\n  confidence_below: 0.7\nduplicate:\n  similarity_at_least: 0.6\nfinder:\n  max_input_bytes: 524288\n  max_output_tokens: 16000\n  timeout_seconds: 300\n" + testVerifierRules
+	testReviewRules   = "version: 1\nquestion:\n  confidence_below: 0.7\nduplicate:\n  similarity_at_least: 0.6\nfinder:\n  max_input_bytes: 524288\n  max_output_tokens: 16000\n  timeout_seconds: 300\n" + testVerifierRules + testPublishRules
+	// 게시 경로를 보는 테스트가 많아 테스트 기본값은 everyone이다. 저장소의 처음 값은 author다.
+	testPublishRules = "publish:\n  audience: everyone\nrerun:\n  max_runs_per_pr: 5\n"
 )
 
 func modelFinding(start, end int, severity string, confidence float64, body string) map[string]any {
@@ -79,6 +81,7 @@ type planRun struct {
 	review  *review
 	summary string
 	judged  *findingResult
+	author  string // author.md. 없으면 빈 값
 }
 
 func (c *planCase) run(t *testing.T) planRun {
@@ -162,6 +165,12 @@ func (c *planCase) run(t *testing.T) planRun {
 	} else {
 		assertNoFile(t, path)
 	}
+	path = filepath.Join(r.out, "author.md")
+	if r.result.Action == actionFindings && r.result.Audience == policy.AudienceAuthor {
+		r.author = readSource(t, path)
+	} else {
+		assertNoFile(t, path)
+	}
 	path = filepath.Join(r.out, "result.json")
 	if r.result.Result {
 		judged := readJSON[findingResult](t, path)
@@ -230,7 +239,7 @@ func TestPlanFindingsReview(t *testing.T) {
 	r := c.run(t).expect(t, actionFindings, reasonOK, true)
 
 	want := planResult{
-		Version: 1, Action: actionFindings, Reason: reasonOK, Post: true, Result: true, Accepted: 3, Questions: 1,
+		Version: 1, Action: actionFindings, Reason: reasonOK, Audience: policy.AudienceEveryone, Post: true, Result: true, Accepted: 3, Questions: 1,
 		Grades:   map[verify.Grade]int{verify.ConfirmedBySource: 3},
 		Rejected: map[finding.Reason]int{finding.ReasonOutsideHunk: 1},
 	}
@@ -804,5 +813,49 @@ func TestRuleChangePREndToEnd(t *testing.T) {
 	rv := readJSON[review](t, filepath.Join(out, "review.json"))
 	if !strings.HasPrefix(rv.Body, "<!-- reviewbot:v1 kind=human_review head="+head+" -->\n") || len(rv.Comments) != 0 {
 		t.Errorf("review = %+v", rv)
+	}
+}
+
+// authorCase는 표시 대상이 작성자인 입력이다.
+func authorCase() *planCase {
+	c := newPlanCase()
+	c.reviewRules = strings.Replace(c.reviewRules, "audience: everyone", "audience: author", 1)
+	return c
+}
+
+func TestShippedAudienceIsAuthor(t *testing.T) {
+	r, err := policy.Load("../../rules")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Audience() != policy.AudienceAuthor {
+		t.Errorf("audience = %q", r.Audience())
+	}
+}
+
+func TestPlanAuthorAudienceDoesNotPost(t *testing.T) {
+	c := authorCase()
+	withCounter := modelFinding(2, 3, "high", 0.9, "첫 줄\n둘째 줄")
+	withCounter["counterexample"] = "반례 글"
+	c.findings = []map[string]any{withCounter, modelFinding(3, 3, "medium", 0.1, "약함")}
+	// run의 검사가 review.json이 없는 것을 함께 본다.
+	r := c.run(t).expect(t, actionFindings, reasonOK, false)
+	if r.result.AlreadyPosted || r.result.Audience != policy.AudienceAuthor || r.result.Accepted != 2 {
+		t.Errorf("plan = %+v", r.result)
+	}
+	want := "## 작성자용 자동 리뷰\n\nPR 대화에는 올리지 않은 결과입니다.\n\n자동 리뷰 지적 2건(질문 1건 포함)\n" +
+		"\n### `x.go:2-3` [high] correctness (확신 0.90)\n\n> 첫 줄\n> 둘째 줄\n\n근거 줄: 2, 3\n확인: 소스로만 확인\n\n> 반례: 반례 글\n" +
+		"\n### `x.go:3` [질문] correctness (확신 0.10)\n\n" + questionLead + "\n\n> 약함\n\n근거 줄: 3\n확인: 소스로만 확인\n"
+	if r.author != want {
+		t.Errorf("author.md = %q", r.author)
+	}
+}
+
+func TestPlanAuthorAudienceKeepsHumanReview(t *testing.T) {
+	c := authorCase()
+	c.files = []apiFile{{Filename: "AGENTS.md"}}
+	r := c.run(t).expect(t, actionHumanReview, reasonRuleFiles, true)
+	if !strings.HasPrefix(r.review.Body, marker(actionHumanReview, headSHA)) {
+		t.Errorf("body = %q", r.review.Body)
 	}
 }

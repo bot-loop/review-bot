@@ -76,6 +76,7 @@ type planResult struct {
 	Version       int                    `json:"version"`
 	Action        string                 `json:"action"`
 	Reason        string                 `json:"reason"`
+	Audience      policy.Audience        `json:"audience"`
 	Post          bool                   `json:"post"`
 	Result        bool                   `json:"result"` // result.json을 만들었는지
 	AlreadyPosted bool                   `json:"already_posted"`
@@ -188,6 +189,9 @@ func runPlan(args []string, stderr io.Writer) int {
 	if res.Result {
 		docs["result.json"] = judged
 	}
+	if res.Action == actionFindings && res.Audience == policy.AudienceAuthor {
+		files["author.md"] = []byte(authorSummary(judged.Accepted, countLine(res), a.pr))
+	}
 	for name, v := range docs {
 		if files[name], err = encodeJSON(v); err != nil {
 			say(stderr, err)
@@ -203,7 +207,7 @@ func runPlan(args []string, stderr io.Writer) int {
 
 // decide는 판정 표를 위에서부터 보고 처음 맞는 줄을 고른다. 오류일 때만 code가 의미를 갖는다.
 func decide(a planArgs) (res planResult, rv review, judged findingResult, code int, err error) {
-	res = planResult{Version: 1, Action: actionNone, Rejected: map[finding.Reason]int{}}
+	res = planResult{Version: 1, Action: actionNone, Audience: a.rules.Audience(), Rejected: map[finding.Reason]int{}}
 	rv = review{CommitID: a.head, Event: reviewEvent}
 
 	var pull apiPull
@@ -305,6 +309,18 @@ func decide(a planArgs) (res planResult, rv review, judged findingResult, code i
 		return res, rv, judged, exitOK, nil
 	}
 	res.Action, res.Reason = actionFindings, reasonOK
+	// 작성자용 표시는 PR에 아무것도 남기지 않는다. 지적은 author.md로만 나간다.
+	if res.Audience == policy.AudienceAuthor {
+		return res, rv, judged, exitOK, nil
+	}
+	rv.Body = marker(actionFindings, a.head) + "\n" + countLine(res)
+	rv.Comments = comments(items)
+	markPosted(&res, reviews, marker(res.Action, a.head))
+	return res, rv, judged, exitOK, nil
+}
+
+// countLine은 지적과 제외의 개수를 적은 한 줄이다.
+func countLine(res planResult) string {
 	count := fmt.Sprintf("자동 리뷰 지적 %d건", res.Accepted)
 	if res.Questions > 0 {
 		count += fmt.Sprintf("(질문 %d건 포함)", res.Questions)
@@ -319,10 +335,7 @@ func decide(a planArgs) (res planResult, rv review, judged findingResult, code i
 	if len(excluded) > 0 {
 		count += ". 제외: " + strings.Join(excluded, ", ")
 	}
-	rv.Body = marker(actionFindings, a.head) + "\n" + count
-	rv.Comments = comments(items)
-	markPosted(&res, reviews, marker(res.Action, a.head))
-	return res, rv, judged, exitOK, nil
+	return count
 }
 
 // grade는 지적에 규칙과 등급을 적용한다. 반증된 지적은 따로 돌려주고, 판정이 없는 지적은 미검증이다.
@@ -560,24 +573,36 @@ func comments(items []policy.Item) []reviewComment {
 // commentBody는 지적 댓글 본문이다. 질문형은 심각도를 적지 않는다.
 // 본문 표식은 Sanitize가 '<'를 바꾸므로 모델이 흉내 낼 수 없다.
 func commentBody(it policy.Item) string {
-	label, lead := string(it.Severity), ""
-	if it.Form == policy.Question {
-		label, lead = "질문", questionLead+"\n\n"
-		if it.Grade == verify.Unverified {
-			lead = unverifiedLead + "\n\n"
-		}
-	}
-	lines := make([]string, len(it.EvidenceLines))
-	for i, n := range it.EvidenceLines {
-		lines[i] = fmt.Sprint(n)
+	label, lead := labelAndLead(it)
+	if lead != "" {
+		lead += "\n\n"
 	}
 	body := fmt.Sprintf("<!-- reviewbot:finding id=%s -->\n**[%s] %s** (확신 %.2f)\n\n%s%s\n%s\n%s\n\n근거 줄: %s",
-		it.ID, label, it.Category, it.Confidence, lead, bodyStart, it.Body, bodyEnd, strings.Join(lines, ", "))
+		it.ID, label, it.Category, it.Confidence, lead, bodyStart, it.Body, bodyEnd, evidenceList(it))
 	body += "\n확인: " + gradeNames[it.Grade]
 	if it.Counterexample != "" {
 		body += "\n반례: " + it.Counterexample
 	}
 	return body
+}
+
+// labelAndLead는 지적 머리에 적는 이름과, 질문형이면 본문 앞에 두는 질문 문구다.
+func labelAndLead(it policy.Item) (label, lead string) {
+	if it.Form != policy.Question {
+		return string(it.Severity), ""
+	}
+	if it.Grade == verify.Unverified {
+		return "질문", unverifiedLead
+	}
+	return "질문", questionLead
+}
+
+func evidenceList(it policy.Item) string {
+	lines := make([]string, len(it.EvidenceLines))
+	for i, n := range it.EvidenceLines {
+		lines[i] = fmt.Sprint(n)
+	}
+	return strings.Join(lines, ", ")
 }
 
 // summary는 실행 요약이다. 숫자와 코드만 담고 모델이나 PR이 쓴 글은 넣지 않는다.

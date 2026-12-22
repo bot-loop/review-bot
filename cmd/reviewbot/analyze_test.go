@@ -23,8 +23,8 @@ const (
 )
 
 func finderRules(maxInput, timeout int) string {
-	return fmt.Sprintf("%sfinder:\n  max_input_bytes: %d\n  max_output_tokens: 100\n  timeout_seconds: %d\n%s",
-		analyzeReview, maxInput, timeout, testVerifierRules)
+	return fmt.Sprintf("%sfinder:\n  max_input_bytes: %d\n  max_output_tokens: 100\n  timeout_seconds: %d\n%s%s",
+		analyzeReview, maxInput, timeout, testVerifierRules, testPublishRules)
 }
 
 type analyzeCase struct {

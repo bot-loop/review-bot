@@ -270,6 +270,9 @@ jobs:
             --rules tool/rules \
             --out "$RUNNER_TEMP/plan"
           cat "$RUNNER_TEMP/plan/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$RUNNER_TEMP/plan/author.md" ]; then
+            cat "$RUNNER_TEMP/plan/author.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
           post=$(jq -er '.post | tostring' "$RUNNER_TEMP/plan/plan.json")
           echo "post=$post" >> "$GITHUB_OUTPUT"
           result=$(jq -er '.result | tostring' "$RUNNER_TEMP/plan/plan.json")

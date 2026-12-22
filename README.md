@@ -13,7 +13,8 @@
 - 검증 모델은 다른 입력(해당 커밋의 파일 전체, 테스트 결과)으로 지적마다 근거 줄과 반례만 확인한다
 - 규칙 코드가 검증 모델의 주장을 파일 내용·테스트 로그와 대조해 네 등급을 정한다
 - 규칙 코드가 지적 형식, 줄 범위, 심각도 상한, 중복을 검사한다
-- 확신 문턱 미만 지적은 질문형으로 바꿔 게시한다
+- 확신 문턱 미만 지적은 질문형으로 바꿔 표시한다
+- 지적은 처음에 PR 대화에 올리지 않고 작성자용 실행 요약에 둔다
 - 머지 뒤 지적별 머지 전 반영, 7일 Outdated, 14일 안 revert·후속 수정을 계산해 Score로 기록한다
 - 정답 PR 세트로 프롬프트·모델 교체 전후를 짝지어 비교한다
 - 매주 규칙 개선 PR 초안을 연다. 머지는 사람이 한다
@@ -32,12 +33,12 @@
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
 | `.github/workflows/review.yml` | 재사용 리뷰 워크플로(test·analyze·publish job 분리) | 있음. 연결한 모델 제공자가 없어 analyze job은 실패 |
-| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `score` | 있음 |
+| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `gate`, `score` | 있음 |
 | `finding/` | 지적 형식과 검사 | 있음 |
 | `model/` | 모델 호출 인터페이스, 실행 기록 형식, 테스트용 가짜. 제공자 어댑터는 계획 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span`·`record.Run` 생성과 파일 기록 | 있음 |
 | `verify/` | 검증 주장을 네 등급으로 판정 | 있음 |
-| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도 설정 | 있음 |
+| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도, 표시 대상, 재리뷰 상한 설정 | 있음 |
 | `policy/` | 규칙 파일 읽기, 심각도·표현·중복 판정 | 있음 |
 | `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | `finder.md`, `verifier.md` 있음 |
 | `score/` | 반영·Outdated 계산. 놓침은 계획 | 있음 |
@@ -164,14 +165,52 @@ publish job의 `reviewbot plan --rules <폴더>`가 `rules/`를 읽어 적용한
 | 파일 | 값 |
 |---|---|
 | `rules/severity.yaml` | 경로 glob별 `max`·`min`. 위에서부터 처음 맞는 규칙 하나만 적용. `**`는 경로 조각 0개 이상 |
-| `rules/review.yaml` | `question.confidence_below`. 확신이 이 값 미만이면 질문형(측정 전 임시값 0.7). `duplicate.similarity_at_least`. 본문 유사도가 이 값 이상이면 중복 후보(임시값 0.6). `finder`, `verifier`는 모델 호출 한도 |
+| `rules/review.yaml` | `question.confidence_below`. 확신이 이 값 미만이면 질문형(측정 전 임시값 0.7). `duplicate.similarity_at_least`. 본문 유사도가 이 값 이상이면 중복 후보(임시값 0.6). `finder`, `verifier`는 모델 호출 한도. `publish.audience`는 표시 대상(`author`·`everyone`), `rerun.max_runs_per_pr`은 재리뷰 상한(임시값 5) |
 
 - 상한·하한을 적용한 값은 `severity`, 모델 원값은 `severity_raw`로 `result.json`에 함께 남는다
-- 질문형은 버리지 않고 게시한다. 댓글에 심각도를 적지 않고, 지적 뒤에 놓는다
+- 질문형은 버리지 않고 표시한다. 심각도를 적지 않고, 지적 뒤에 놓는다
 - 중복: 경로가 같고 줄 범위가 한 줄 이상 겹치고 본문 유사도(토큰 집합의 Jaccard)가 문턱 이상이면 게시하지 않고 `result.json`의 `withheld`에 `duplicate`로 남긴다
 - 비교 대상은 이 PR의 기존 봇 댓글과 같은 실행에서 앞서 남긴 지적이다. 줄이 바뀐 댓글(`line`이 null), 답글, 이번 head에 단 댓글, 사람이 고쳐 본문 표식이 깨진 댓글은 뺀다
 - 조사나 어미가 바뀐 한국어 문장은 토큰이 달라져 잡지 못한다. 거의 같은 문장만 잡는다
 - 규칙 파일이 없으면 종료 코드 2, 모르는 키·빠진 키·잘못된 값은 1. 출력 폴더를 만들지 않는다
+
+## 표시 대상
+
+`rules/review.yaml`의 `publish.audience`가 정한다. 호출 파일은 PR이 바꿀 수 있어 워크플로 입력으로 받지 않는다.
+
+| 값 | 지적이 나가는 곳 | `plan.json`의 `post` |
+|---|---|---|
+| `author`(처음 값) | `author.md`를 publish job의 실행 요약에 붙임. PR 대화에는 지적 댓글이 없음 | `false` |
+| `everyone` | PR 리뷰와 줄 댓글 | 같은 head의 리뷰가 없으면 `true` |
+
+- 사람 검토 표시는 두 값 모두 PR에 남긴다
+- 실행 요약은 작성자에게만 보이는 곳이 아니다. 읽기 권한자는 실행 페이지를 열어 볼 수 있다
+- 모델이 쓴 본문과 반례는 인용 블록에 넣는다. 닫히지 않은 코드 블록이 다음 지적을 가리지 못한다
+- `author.md`가 900000바이트를 넘게 되면 거기서 멈추고 남은 건수와 artifact 이름을 적는다
+
+## 재리뷰 제한
+
+`reviewbot gate`는 이 head를 모델에게 다시 보낼지 정한다. 네트워크를 쓰지 않는다. **아직 리뷰 워크플로에 연결하지 않아 재리뷰 제한은 동작하지 않는다.**
+
+```sh
+reviewbot gate --history <폴더> --run-id <실행 ID> --repo-dir <폴더> --pr <번호> \
+  --base <SHA> --head <SHA> --rules <폴더> --out <폴더>
+```
+
+- `--history`: `record.json`(`reviewbot-record-pr<번호>` 목록)과 `result.json`(`reviewbot-result-pr<번호>` 목록). `gh api --paginate --slurp`의 출력
+- 이름이 같고 같은 저장소에서 올라온 artifact만 센다. 지금 실행은 뺀다
+- 출력: `gate.json`(`run`, `reason`, `runs`, `max_runs`, `covered_by`)과 `summary.md`
+
+| 순서 | 조건 | `run` | `reason` |
+|---|---|---|---|
+| 1 | head를 이미 리뷰함 | `false` | `already_reviewed` |
+| 2 | 리뷰한 커밋 뒤가 base 병합과 충돌 해소뿐 | `false` | `base_merge_only` |
+| 3 | 실행 수가 상한 이상 | `false` | `run_limit` |
+| 4 | 그 밖 | `true` | `changed`, 리뷰한 커밋이 없으면 `first_review` |
+
+- 충돌 해소는 충돌 구간마다 한쪽, 또는 두 쪽을 이어 붙인 것만 인정한다. 새로 쓴 줄이 있으면 리뷰한다
+- base 병합은 20개까지만 거슬러 본다
+- 종료 코드: 0 판정함, 1 입력 해석 불가·커밋 없음·git 실패, 2 사용법·파일 입출력
 
 ## 실행 기록
 
@@ -306,6 +345,9 @@ bash scripts/lint-workflows.sh
 ## 확인한 것과 못 한 것
 
 - 확인: `policy`의 단위 테스트(규칙 파일 형식 오류, glob, 상한·하한·문턱 경계, 중복의 경로·줄 겹침·유사도 경계)
+- 확인: `gate`와 작성자용 표시의 단위 테스트(고정 git 저장소의 충돌 해소·변경 섞인 병합, 이력 거르기, 상한)
+- 못 함: 재리뷰 상한과 base 병합 생략. `gate`를 워크플로에 연결하기 전이라 실행되지 않음
+- 못 함: 실행 요약을 작성자가 실제로 읽는지, 인용 블록의 지적이 실행 요약 화면에서 어떻게 보이는지(#9)
 - 확인: 가짜 `gh`로 `fetch-pr.sh`의 호출 순서, 닫힌 PR에 실제 `gh`로 `fetch-pr.sh` 실행
 - 못 함: 유사도 0.6이 맞는지. 실제 PR의 봇 댓글로 중복이 걸러지는지(#9)
 - 못 함: 문턱 0.7과 상한 값이 맞는지. 지적 라벨이 쌓인 뒤 측정하고 사람이 조정

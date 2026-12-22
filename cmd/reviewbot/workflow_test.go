@@ -38,6 +38,7 @@ const (
 	ruleRecord      = "record_always"
 	ruleRecordOrder = "record_order"
 	rulePrompt      = "prompt_source"
+	rulePostGate    = "post_only_when_planned"
 )
 
 var (
@@ -233,6 +234,10 @@ func checkRecordSteps(steps []any, fail func(string)) {
 
 func checkStep(job string, step map[string]any, fail func(string)) {
 	if run, ok := step["run"].(string); ok {
+		// PR에 쓰는 단계는 plan이 게시하라고 한 때만 돈다.
+		if strings.Contains(run, "--method POST") && step["if"] != "steps.plan.outputs.post == 'true'" {
+			fail(rulePostGate)
+		}
 		if strings.Contains(run, "${{") {
 			fail(ruleRun)
 		}
@@ -332,6 +337,20 @@ func TestReviewWorkflowPromptSource(t *testing.T) {
 	}
 }
 
+func TestReviewWorkflowPostsOnlyWhenPlanned(t *testing.T) {
+	assertRules(t, rulePostGate)
+	if !strings.Contains(readSource(t, reviewWorkflow), "--method POST") {
+		t.Error("게시 단계를 찾지 못했다")
+	}
+}
+
+// 작성자용 표시는 실행 요약으로만 나간다.
+func TestReviewWorkflowShowsAuthorSummary(t *testing.T) {
+	if !strings.Contains(readSource(t, reviewWorkflow), `cat "$RUNNER_TEMP/plan/author.md" >> "$GITHUB_STEP_SUMMARY"`) {
+		t.Error("review.yml이 author.md를 실행 요약에 붙이지 않는다")
+	}
+}
+
 func TestReviewWorkflowClean(t *testing.T) {
 	if bad := checkReviewWorkflow([]byte(readSource(t, reviewWorkflow))); len(bad) != 0 {
 		t.Errorf("review.yml 위반: %v", bad)
@@ -391,6 +410,8 @@ func TestWorkflowCheckCatchesMutations(t *testing.T) {
 		{"finder_key_in_verifier", "${{ secrets.verifier_api_key }}", "${{ secrets.model_api_key }}", ruleSecrets},
 		{"verifier_prompt_from_base", "--prompt tool/prompts/verifier.md", "--prompt base/prompts/verifier.md", rulePrompt},
 		{"verifier_reads_finder_prompt", "--prompt tool/prompts/verifier.md", "--prompt tool/prompts/finder.md", rulePrompt},
+		{"post_always", "        if: steps.plan.outputs.post == 'true'\n", "", rulePostGate},
+		{"post_on_result", "        if: steps.plan.outputs.post == 'true'\n", "        if: steps.plan.outputs.result == 'true'\n", rulePostGate},
 		{"duplicate_key", "    needs: test\n", "    needs: test\n    needs: test\n", ruleYAML},
 		{"anchor", "    needs: test\n", "    needs: &n test\n", ruleYAML},
 	}
