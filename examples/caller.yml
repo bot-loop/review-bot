@@ -17,6 +17,7 @@ jobs:
   review:
     if: ${{ !github.event.pull_request.draft }}
     permissions:
+      actions: read
       contents: read
       pull-requests: write
     uses: bot-loop/review-bot/.github/workflows/review.yml@0000000000000000000000000000000000000000

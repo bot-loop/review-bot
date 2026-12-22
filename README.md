@@ -44,7 +44,7 @@
 | `score/` | 반영·Outdated 계산. 놓침은 계획 | 있음 |
 | `goldset/` | 정답 PR 세트 | 계획 |
 | `examples/caller.yml` | 호출 저장소용 진입 워크플로 예시 | 있음 |
-| `scripts/` | publish job의 PR 읽기, 워크플로 검사 | 있음 |
+| `scripts/` | publish job의 PR 읽기, analyze job의 리뷰 이력 읽기, 워크플로 검사 | 있음 |
 | `docs/` | 설계 메모, 측정 결과 | `design/` 있음 |
 
 ## 권한 경계
@@ -57,7 +57,7 @@
 | 프로세스 | 모델 | 갖는 토큰 | 들어오는 신뢰할 수 없는 입력 |
 |---|---|---|---|
 | test job | 없음 | `contents: read` GITHUB_TOKEN만. 비밀값 없음 | PR 코드(실행함) |
-| analyze job (지적·검증) | 있음 | 모델 API 키, `contents: read` | PR diff, PR 본문, 파일 내용, test job 결과 요약 |
+| analyze job (지적·검증) | 있음 | 모델 API 키, `contents: read`, `actions: read` | PR diff, PR 본문, 파일 내용, test job 결과 요약 |
 | publish job | 없음(규칙 코드) | `pull-requests: write` GITHUB_TOKEN. 모델 키 없음 | analyze가 낸 지적 JSON(검사기 통과분만 사용) |
 | 주간 개선 job | 없음(규칙 코드) | 이 저장소 `contents: write`, `pull-requests: write` | 없음(이 저장소 기록만 읽음) |
 
@@ -73,7 +73,7 @@
 
 - `uses:`의 0 40개는 이 저장소 main의 커밋 SHA로 바꾼다. 그대로 두면 실행이 실패한다
 - 지금은 연결한 모델 제공자가 없어(#4) 어떤 `model_provider`·`verifier_provider`를 줘도 analyze job이 `unknown_provider`로 실패한다
-- 호출 job에는 `contents: read`와 `pull-requests: write`를 준다
+- 호출 job에는 `actions: read`, `contents: read`, `pull-requests: write`를 준다. 하나라도 빠지면 실행이 시작되지 않는다. `actions: read`는 재리뷰 판정이 artifact 목록을 읽는 데 쓴다
 - 이벤트는 `pull_request`만 된다. 다른 이벤트로 부르면 test job이 실패한다
 - 포크 PR과 Dependabot PR은 자동 리뷰 대상이 아니다. 사람 검토 표시도 붙지 않는다
 - 규칙 파일(`AGENTS.md`류, `.github/`, 루트 `rules/` 등)을 바꾼 PR에는 지적 대신 사람 검토 표시가 붙는다
@@ -190,7 +190,12 @@ publish job의 `reviewbot plan --rules <폴더>`가 `rules/`를 읽어 적용한
 
 ## 재리뷰 제한
 
-`reviewbot gate`는 이 head를 모델에게 다시 보낼지 정한다. 네트워크를 쓰지 않는다. **아직 리뷰 워크플로에 연결하지 않아 재리뷰 제한은 동작하지 않는다.**
+`reviewbot gate`는 이 head를 모델에게 다시 보낼지 정한다. 네트워크를 쓰지 않는다. analyze job은 `scripts/fetch-history.sh`로 이력을 받아 모델 입력 준비 전에 부른다.
+
+- `run`이 `false`면 모델 입력 준비·호출·업로드를 건너뛰고 analyze job은 성공한다. 이유는 analyze job의 실행 요약에 있고 publish job은 `no_analysis`로 끝난다(규칙 파일 변경 확인은 계속 한다)
+- 건너뛴 실행은 모델을 부르지 않아 실행 기록을 남기지 않는다
+- 이력 조회가 실패하면 analyze job이 실패한다. 상한을 확인하지 못한 채 모델을 부르지 않는다
+- 이력은 30일 보관하는 artifact 범위만 본다
 
 ```sh
 reviewbot gate --history <폴더> --run-id <실행 ID> --repo-dir <폴더> --pr <번호> \
@@ -346,7 +351,8 @@ bash scripts/lint-workflows.sh
 
 - 확인: `policy`의 단위 테스트(규칙 파일 형식 오류, glob, 상한·하한·문턱 경계, 중복의 경로·줄 겹침·유사도 경계)
 - 확인: `gate`와 작성자용 표시의 단위 테스트(고정 git 저장소의 충돌 해소·변경 섞인 병합, 이력 거르기, 상한)
-- 못 함: 재리뷰 상한과 base 병합 생략. `gate`를 워크플로에 연결하기 전이라 실행되지 않음
+- 확인: `fetch-history.sh`를 이 저장소의 PR에 실행해 목록 두 개를 받음
+- 못 함: Actions에서 `actions: read` 토큰으로 이력을 읽고 모델 단계를 건너뛰는 것(#9)
 - 못 함: 실행 요약을 작성자가 실제로 읽는지, 인용 블록의 지적이 실행 요약 화면에서 어떻게 보이는지(#9)
 - 확인: 가짜 `gh`로 `fetch-pr.sh`의 호출 순서, 닫힌 PR에 실제 `gh`로 `fetch-pr.sh` 실행
 - 못 함: 유사도 0.6이 맞는지. 실제 PR의 봇 댓글로 중복이 걸러지는지(#9)

@@ -39,6 +39,7 @@ const (
 	ruleRecordOrder = "record_order"
 	rulePrompt      = "prompt_source"
 	rulePostGate    = "post_only_when_planned"
+	ruleRerunGate   = "model_steps_gated"
 )
 
 var (
@@ -54,13 +55,17 @@ var (
 
 	jobPermissions = map[string]any{
 		"test":    map[string]any{"contents": "read"},
-		"analyze": map[string]any{"contents": "read"},
+		"analyze": map[string]any{"actions": "read", "contents": "read"},
 		"publish": map[string]any{"pull-requests": "write"},
 	}
 	// 비밀값이 나타날 수 있는 단계의 env와 그 단계가 받는 비밀값 하나.
 	secretSteps = map[string]string{"analyze/지적 생성": "model_api_key", "analyze/지적 검증": "verifier_api_key"}
+	// 모델 단계를 여는 조건. 재리뷰 판정이 막으면 입력 준비부터 업로드까지 건너뛴다.
+	gatedIf = "steps.gate.outputs.run == 'true'"
+	// 판정 뒤에만 도는 reviewbot 하위 명령.
+	gatedRe = regexp.MustCompile(`reviewbot"? (context|analyze|verify)\b`)
 	// 토큰이 나타날 수 있는 단계의 env.
-	tokenSteps = []string{"publish/PR 상태 읽기", "publish/리뷰 게시"}
+	tokenSteps = []string{"analyze/리뷰 이력 읽기", "publish/PR 상태 읽기", "publish/리뷰 게시"}
 	// 모델을 부르는 하위 명령이 읽는 프롬프트.
 	promptFiles = map[string]string{"analyze": "tool/prompts/finder.md", "verify": "tool/prompts/verifier.md"}
 )
@@ -197,6 +202,7 @@ func checkReviewWorkflow(src []byte) []string {
 		steps, _ := job["steps"].([]any)
 		if name == "analyze" {
 			checkRecordSteps(steps, fail)
+			checkGatedSteps(steps, fail)
 		}
 		for _, s := range steps {
 			checkStep(name, asMap(s), fail)
@@ -219,7 +225,8 @@ func checkRecordSteps(steps []any, fail func(string)) {
 			if upload < 0 {
 				upload = i
 			}
-			if _, ok := step["if"]; ok {
+			// 상태 함수가 없는 조건에는 success()가 붙어, 앞 단계가 실패하면 올리지 않는다.
+			if step["if"] != gatedIf {
 				fail(ruleRecordOrder)
 			}
 		}
@@ -229,6 +236,26 @@ func checkRecordSteps(steps []any, fail func(string)) {
 	}
 	if upload < record {
 		fail(ruleRecordOrder)
+	}
+}
+
+// checkGatedSteps는 판정 단계가 조건 없이 먼저 돌고, 모델 입력·호출·업로드가 그 결과에 걸리는지 본다.
+func checkGatedSteps(steps []any, fail func(string)) {
+	decided := false
+	for _, s := range steps {
+		step := asMap(s)
+		run, _ := step["run"].(string)
+		if step["id"] == "gate" {
+			_, conditional := step["if"]
+			decided = !conditional && strings.Contains(run, `reviewbot" gate`)
+			continue
+		}
+		if (gatedRe.MatchString(run) || step["id"] == "upload") && (!decided || step["if"] != gatedIf) {
+			fail(ruleRerunGate)
+		}
+	}
+	if !decided {
+		fail(ruleRerunGate)
 	}
 }
 
@@ -351,6 +378,8 @@ func TestReviewWorkflowShowsAuthorSummary(t *testing.T) {
 	}
 }
 
+func TestReviewWorkflowModelStepsGated(t *testing.T) { assertRules(t, ruleRerunGate) }
+
 func TestReviewWorkflowClean(t *testing.T) {
 	if bad := checkReviewWorkflow([]byte(readSource(t, reviewWorkflow))); len(bad) != 0 {
 		t.Errorf("review.yml 위반: %v", bad)
@@ -361,13 +390,13 @@ func TestReviewWorkflowClean(t *testing.T) {
 func TestWorkflowCheckCatchesMutations(t *testing.T) {
 	src := readSource(t, reviewWorkflow)
 	const (
-		analyzePerm = "    permissions:\n      contents: read\n    outputs:\n      artifact_id: ${{ steps.upload.outputs.artifact-id }}\n      artifact_digest:"
+		analyzePerm = "    permissions:\n      actions: read\n      contents: read\n    outputs:\n      artifact_id: ${{ steps.upload.outputs.artifact-id }}\n      artifact_digest:"
 		analyzeHead = "  analyze:\n    needs: test\n"
 		baseRef     = "ref: ${{ github.event.pull_request.base.sha }}"
 		keyEnv      = "          MODEL_API_KEY: ${{ secrets.model_api_key }}\n"
 	)
 	perm := func(block string) string {
-		return strings.Replace(analyzePerm, "    permissions:\n      contents: read\n", block, 1)
+		return strings.Replace(analyzePerm, "    permissions:\n      actions: read\n      contents: read\n", block, 1)
 	}
 	cases := []struct{ name, old, new, rule string }{
 		{"analyze_write", analyzePerm, perm("    permissions:\n      contents: read\n      pull-requests: write\n"), rulePermissions},
@@ -412,6 +441,14 @@ func TestWorkflowCheckCatchesMutations(t *testing.T) {
 		{"verifier_reads_finder_prompt", "--prompt tool/prompts/verifier.md", "--prompt tool/prompts/finder.md", rulePrompt},
 		{"post_always", "        if: steps.plan.outputs.post == 'true'\n", "", rulePostGate},
 		{"post_on_result", "        if: steps.plan.outputs.post == 'true'\n", "        if: steps.plan.outputs.result == 'true'\n", rulePostGate},
+		{"finder_ungated", "        name: 지적 생성\n        if: steps.gate.outputs.run == 'true'\n", "        name: 지적 생성\n", ruleRerunGate},
+		{"verifier_ungated", "        name: 지적 검증\n        if: steps.gate.outputs.run == 'true'\n", "        name: 지적 검증\n", ruleRerunGate},
+		{"context_ungated", "      - name: 모델 입력 준비\n        if: steps.gate.outputs.run == 'true'\n", "      - name: 모델 입력 준비\n", ruleRerunGate},
+		{"upload_ungated", "      - id: upload\n        if: steps.gate.outputs.run == 'true'\n", "      - id: upload\n", ruleRecordOrder},
+		{"upload_always", "      - id: upload\n        if: steps.gate.outputs.run == 'true'\n", "      - id: upload\n        if: always()\n", ruleRecordOrder},
+		{"gate_skipped", "      - id: gate\n", "      - id: gate\n        if: false\n", ruleRerunGate},
+		{"gate_missing", "      - id: gate\n", "      - id: other\n", ruleRerunGate},
+		{"history_token_in_test", "          TEST_COMMAND:", "          GH_TOKEN: ${{ github.token }}\n          TEST_COMMAND:", ruleToken},
 		{"duplicate_key", "    needs: test\n", "    needs: test\n    needs: test\n", ruleYAML},
 		{"anchor", "    needs: test\n", "    needs: &n test\n", ruleYAML},
 	}
@@ -449,7 +486,7 @@ func TestCallerExample(t *testing.T) {
 	if !strings.HasPrefix(uses, "bot-loop/review-bot/.github/workflows/review.yml@") || !pinnedRe.MatchString(uses) {
 		t.Errorf("uses = %q", uses)
 	}
-	want := map[string]any{"contents": "read", "pull-requests": "write"}
+	want := map[string]any{"actions": "read", "contents": "read", "pull-requests": "write"}
 	if !reflect.DeepEqual(job["permissions"], want) {
 		t.Errorf("permissions = %v", job["permissions"])
 	}
