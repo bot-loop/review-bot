@@ -5,11 +5,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
+const goodSample = `sample: {seed: 1, percent: 30, min_per_rule: 5}
+`
+
 const goodMeasure = `version: 1
-followup:
+` + goodSample + `followup:
   fix_titles: ['^fix:']
   fix_labels: [bug]
 `
@@ -21,10 +25,17 @@ func writeRules(t *testing.T, dir, name, body string) {
 	}
 }
 
+func withSample(sample string) string {
+	return strings.Replace(goodMeasure, goodSample, "sample: "+sample+"\n", 1)
+}
+
 func TestShippedMeasure(t *testing.T) {
 	m, err := LoadMeasure("../rules")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := (Sample{Seed: 1, Percent: 30, MinPerRule: 5}); m.Sample != want {
+		t.Errorf("sample = %+v, want %+v", m.Sample, want)
 	}
 	signal := func(title string) bool {
 		for _, re := range m.Followup.FixTitles {
@@ -50,16 +61,24 @@ func TestShippedMeasure(t *testing.T) {
 
 func TestLoadMeasureRejects(t *testing.T) {
 	for name, body := range map[string]string{
-		"version 없음":     "followup:\n  fix_titles: [a]\n  fix_labels: [b]\n",
-		"version 다름":     "version: 2\nfollowup:\n  fix_titles: [a]\n  fix_labels: [b]\n",
-		"followup 없음":    "version: 1\n",
-		"fix_titles 없음":  "version: 1\nfollowup:\n  fix_labels: [b]\n",
-		"fix_labels 없음":  "version: 1\nfollowup:\n  fix_titles: [a]\n",
-		"빈 정규식":          "version: 1\nfollowup:\n  fix_titles: ['']\n  fix_labels: [b]\n",
-		"빈 라벨":           "version: 1\nfollowup:\n  fix_titles: [a]\n  fix_labels: ['']\n",
-		"깨진 정규식":         "version: 1\nfollowup:\n  fix_titles: ['(']\n  fix_labels: [b]\n",
-		"모르는 키":          goodMeasure + "extra: 1\n",
-		"followup 모르는 키": goodMeasure + "  days: 3\n",
+		"version 없음":      goodSample + "followup:\n  fix_titles: [a]\n  fix_labels: [b]\n",
+		"version 다름":      goodSample + "version: 2\nfollowup:\n  fix_titles: [a]\n  fix_labels: [b]\n",
+		"followup 없음":     goodSample + "version: 1\n",
+		"fix_titles 없음":   goodSample + "version: 1\nfollowup:\n  fix_labels: [b]\n",
+		"fix_labels 없음":   goodSample + "version: 1\nfollowup:\n  fix_titles: [a]\n",
+		"빈 정규식":           goodSample + "version: 1\nfollowup:\n  fix_titles: ['']\n  fix_labels: [b]\n",
+		"빈 라벨":            goodSample + "version: 1\nfollowup:\n  fix_titles: [a]\n  fix_labels: ['']\n",
+		"깨진 정규식":          goodSample + "version: 1\nfollowup:\n  fix_titles: ['(']\n  fix_labels: [b]\n",
+		"모르는 키":           goodMeasure + "extra: 1\n",
+		"followup 모르는 키":  goodMeasure + "  days: 3\n",
+		"sample 없음":       "version: 1\nfollowup:\n  fix_titles: [a]\n  fix_labels: [b]\n",
+		"seed 없음":         withSample("{percent: 30, min_per_rule: 5}"),
+		"percent 없음":      withSample("{seed: 1, min_per_rule: 5}"),
+		"percent 0":       withSample("{seed: 1, percent: 0, min_per_rule: 5}"),
+		"percent 101":     withSample("{seed: 1, percent: 101, min_per_rule: 5}"),
+		"min_per_rule 없음": withSample("{seed: 1, percent: 30}"),
+		"min_per_rule 0":  withSample("{seed: 1, percent: 30, min_per_rule: 0}"),
+		"sample 모르는 키":    withSample("{seed: 1, percent: 30, min_per_rule: 5, max: 1}"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()

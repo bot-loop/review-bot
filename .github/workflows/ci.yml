@@ -11,6 +11,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -22,3 +24,12 @@ jobs:
           version: v2.15.0
       - run: go test -race ./...
       - run: bash scripts/lint-workflows.sh
+      - name: 라벨 파일 검사
+        env:
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+        run: |
+          changed_by=
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && ! git diff --quiet HEAD^1 HEAD -- labels; then
+            changed_by=${AUTHOR_TYPE:-unknown}
+          fi
+          go run ./cmd/reviewbot labels --labels labels --records records --changed-by "$changed_by"

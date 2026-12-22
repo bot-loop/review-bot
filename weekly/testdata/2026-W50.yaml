@@ -1,0 +1,20 @@
+version: 1
+week: 2026-W50
+sample: {seed: 1, percent: 30, min_per_rule: 5}
+labels:
+  # correctness high "pkg/a.go":10-12
+  - pr: example/repo#7
+    finding: "0123456789012345"
+    label: true_positive
+    by: reviewer-login
+  # 놓침 후보 fix 555555555555
+  - pr: example/repo#7
+    finding: "miss-0123456789abcdef"
+    label: missed
+    severity: high
+    by: reviewer-login
+  # style low "pkg/b.go":3-3
+  - pr: example/repo#8
+    finding: "1234567890123456"
+    label: null
+    by: ""

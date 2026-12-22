@@ -5,3 +5,7 @@ followup: # 머지 뒤 14일 후속 변경의 수정 신호
     - '(?i)^(fix|hotfix|bugfix)(\([^)]*\))?!?:'
     - '고칩니다|고친다|고침|바로잡|버그 수정|오류 수정'
   fix_labels: [bug, 버그]
+sample: # 사람이 라벨을 다는 표본
+  seed: 1
+  percent: 30
+  min_per_rule: 5
