@@ -1,0 +1,58 @@
+diff --git a/app/main.go b/app/main.go
+index 19339a3..eb833f0 100644
+--- a/app/main.go
++++ b/app/main.go
+@@ -1,7 +1,8 @@
+ line1
+ line2
+-line3
++line3 changed
+ line4
++added after 4
+ line5
+ line6
+ line7
+@@ -24,7 +25,7 @@ line23
+ line24
+ line25
+ line26
+-line27
++line27 changed
+ line28
+ line29
+ line30
+diff --git a/app/new.go b/app/new.go
+new file mode 100644
+index 0000000..83827fe
+--- /dev/null
++++ b/app/new.go
+@@ -0,0 +1,3 @@
++package fresh
++
++func New() {}
+diff --git a/app/old.go b/app/old.go
+deleted file mode 100644
+index fecd80c..0000000
+--- a/app/old.go
++++ /dev/null
+@@ -1 +0,0 @@
+-package old
+diff --git a/assets/logo.png b/assets/logo.png
+index a1b06a7..ba92735 100644
+Binary files a/assets/logo.png and b/assets/logo.png differ
+diff --git a/docs/guide.txt b/docs/manual.txt
+similarity index 87%
+rename from docs/guide.txt
+rename to docs/manual.txt
+index 07440bb..8ea4c84 100644
+--- a/docs/guide.txt
++++ b/docs/manual.txt
+@@ -3,7 +3,7 @@ manual text 2
+ manual text 3
+ manual text 4
+ manual text 5
+-manual text 6
++manual text six edited
+ manual text 7
+ manual text 8
+ manual text 9

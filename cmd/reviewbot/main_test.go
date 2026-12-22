@@ -1,0 +1,187 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/bot-loop/review-bot/finding"
+)
+
+const (
+	diffFixture     = "../../finding/testdata/basic.diff"
+	findingsFixture = "../../finding/testdata/findings_ok.json"
+	emptyFindings   = `{"findings":[]}`
+)
+
+func exec(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	code = run(args, strings.NewReader(""), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func writeFile(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func assertNoFile(t *testing.T, p string) {
+	t.Helper()
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Errorf("%s가 있으면 안 된다 (err=%v)", filepath.Base(p), err)
+	}
+}
+
+func TestRunValidateToFile(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "result.json")
+	code, stdout, stderr := exec(t, "validate", "--diff", diffFixture, "--findings", findingsFixture, "--out", out)
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasSuffix(data, []byte("}\n")) || !bytes.Contains(data, []byte("\n  \"accepted\"")) {
+		t.Errorf("들여쓰기 2칸과 끝 줄바꿈이어야 한다:\n%s", data)
+	}
+	var res finding.Result
+	if err := json.Unmarshal(data, &res); err != nil {
+		t.Fatal(err)
+	}
+	// findings_ok.json: 하나는 통과, 하나는 hunk 밖이라 버려진다. 버린 지적이 있어도 종료 코드는 0.
+	if res.Version != 1 || len(res.Accepted) != 1 || len(res.Rejected) != 1 {
+		t.Fatalf("%+v", res)
+	}
+	if got := res.Rejected[0].Reasons; len(got) != 1 || got[0] != finding.ReasonOutsideHunk {
+		t.Errorf("reasons = %v", got)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(out), ".reviewbot-*")); len(left) != 0 {
+		t.Errorf("임시 파일이 남았다: %v", left)
+	}
+}
+
+func TestRunValidateToStdout(t *testing.T) {
+	code, stdout, _ := exec(t, "validate", "--diff", diffFixture, "--findings", findingsFixture)
+	if code != 0 {
+		t.Fatalf("code=%d", code)
+	}
+	var res finding.Result
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatalf("%v\n%s", err, stdout)
+	}
+	if len(res.Accepted) != 1 {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestRunValidateEmptyFindings(t *testing.T) {
+	dir := t.TempDir()
+	f := writeFile(t, dir, "f.json", emptyFindings)
+	code, stdout, _ := exec(t, "validate", "--diff", diffFixture, "--findings", f)
+	if code != 0 || !strings.Contains(stdout, `"accepted": []`) || !strings.Contains(stdout, `"rejected": []`) {
+		t.Errorf("code=%d\n%s", code, stdout)
+	}
+}
+
+func TestRunValidateDoesNotEscapeHTMLInResult(t *testing.T) {
+	dir := t.TempDir()
+	f := writeFile(t, dir, "f.json", `{"findings":[{"path":"app/main.go","start_line":3,"end_line":3,"severity":"low","category":"style","confidence":0.5,"body":"a <b> & c","evidence_lines":[3]}]}`)
+	_, stdout, _ := exec(t, "validate", "--diff", diffFixture, "--findings", f)
+	if !strings.Contains(stdout, `a &lt;b> & c`) {
+		t.Errorf("무력화한 본문이 그대로 나와야 한다:\n%s", stdout)
+	}
+}
+
+func TestRunInputErrors(t *testing.T) {
+	dir := t.TempDir()
+	notDiff := writeFile(t, dir, "notdiff.txt", "hello\n")
+	truncated := writeFile(t, dir, "trunc.diff", "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n a\n")
+	good := writeFile(t, dir, "good.json", emptyFindings)
+	array := writeFile(t, dir, "array.json", `[]`)
+	extra := writeFile(t, dir, "extra.json", `{"findings":[],"note":"x"}`)
+	// 한도 경계: 정확히 1MiB는 통과, 1바이트 넘으면 1.
+	atLimit := writeFile(t, dir, "atlimit.json", emptyFindings+strings.Repeat(" ", maxFindingsBytes-len(emptyFindings)))
+	overFindings := writeFile(t, dir, "over.json", emptyFindings+strings.Repeat(" ", maxFindingsBytes-len(emptyFindings)+1))
+	overDiff := writeFile(t, dir, "over.diff", strings.Repeat("x", maxDiffBytes+1))
+
+	tests := []struct {
+		name           string
+		diff, findings string
+		want           int
+	}{
+		{"지적 파일이 배열", diffFixture, array, 1},
+		{"지적 파일 최상위 모르는 필드", diffFixture, extra, 1},
+		{"diff 아님", notDiff, good, 1},
+		{"잘린 hunk", truncated, good, 1},
+		{"지적 파일 1MiB 초과", diffFixture, overFindings, 1},
+		{"diff 20MiB 초과", overDiff, good, 1},
+		{"지적 파일 1MiB 경계", diffFixture, atLimit, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(dir, "out-"+strings.ReplaceAll(tc.name, " ", "_")+".json")
+			code, stdout, stderr := exec(t, "validate", "--diff", tc.diff, "--findings", tc.findings, "--out", out)
+			if code != tc.want {
+				t.Fatalf("code = %d, want %d (stderr=%q)", code, tc.want, stderr)
+			}
+			if tc.want == 1 {
+				assertNoFile(t, out)
+				if stdout != "" || strings.Count(strings.TrimSpace(stderr), "\n") != 0 || stderr == "" {
+					t.Errorf("stderr는 한 줄, stdout은 비어야 한다: stdout=%q stderr=%q", stdout, stderr)
+				}
+			}
+		})
+	}
+}
+
+func TestRunInputErrorKeepsOldOutFileUntouched(t *testing.T) {
+	dir := t.TempDir()
+	out := writeFile(t, dir, "out.json", "old")
+	bad := writeFile(t, dir, "bad.json", `[]`)
+	if code, _, _ := exec(t, "validate", "--diff", diffFixture, "--findings", bad, "--out", out); code != 1 {
+		t.Fatalf("code = %d", code)
+	}
+	if b, _ := os.ReadFile(out); string(b) != "old" {
+		t.Errorf("입력 오류인데 출력 파일이 바뀌었다: %q", b)
+	}
+}
+
+func TestRunUsageErrors(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	good := writeFile(t, dir, "good.json", emptyFindings)
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"하위 명령 없음", nil},
+		{"모르는 하위 명령", []string{"publish"}},
+		{"--diff 없음", []string{"validate", "--findings", good}},
+		{"--findings 없음", []string{"validate", "--diff", diffFixture}},
+		{"모르는 플래그", []string{"validate", "--diff", diffFixture, "--findings", good, "--nope"}},
+		{"남는 인자", []string{"validate", "--diff", diffFixture, "--findings", good, "extra"}},
+		{"없는 diff 파일", []string{"validate", "--diff", missing, "--findings", good}},
+		{"없는 지적 파일", []string{"validate", "--diff", diffFixture, "--findings", missing}},
+		{"출력 폴더 없음", []string{"validate", "--diff", diffFixture, "--findings", good, "--out", filepath.Join(missing, "out.json")}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := exec(t, tc.args...)
+			if code != 2 {
+				t.Fatalf("code = %d, want 2", code)
+			}
+			if stdout != "" || stderr == "" {
+				t.Errorf("stdout=%q stderr=%q", stdout, stderr)
+			}
+		})
+	}
+}
