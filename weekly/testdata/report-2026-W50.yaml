@@ -1,0 +1,41 @@
+version: 1
+week: 2026-W50
+sample: {seed: 1, percent: 30, min_per_rule: 5}
+labels:
+  - pr: example/repo#7
+    finding: "1111111111111111"
+    label: true_positive
+    by: reviewer-login
+  - pr: example/repo#7
+    finding: "2222222222222222"
+    label: severity_overrated
+    by: reviewer-login
+  - pr: example/repo#7
+    finding: "3333333333333333"
+    label: false_positive
+    by: reviewer-login
+  - pr: example/repo#7
+    finding: "4444444444444444"
+    label: insufficient_evidence
+    by: reviewer-login
+  - pr: example/repo#7
+    finding: "5555555555555555"
+    label: duplicate
+    by: reviewer-login
+  - pr: example/repo#8
+    finding: "6666666666666666"
+    label: null
+    by: ""
+  - pr: example/repo#7
+    finding: "miss-aaaaaaaaaaaaaaaa"
+    label: missed
+    severity: high
+    by: reviewer-login
+  - pr: example/repo#7
+    finding: "miss-bbbbbbbbbbbbbbbb"
+    label: false_positive
+    by: reviewer-login
+  - pr: example/repo#7
+    finding: "miss-cccccccccccccccc"
+    label: null
+    by: ""

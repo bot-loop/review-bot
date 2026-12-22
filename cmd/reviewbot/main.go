@@ -1,5 +1,5 @@
 // Command reviewbot는 리뷰 봇의 CLI다. analyze, verify, eval만 모델을 부르고, 나머지 명령은 모델도 네트워크도 쓰지 않는 규칙 코드다.
-// score 명령은 로컬 git만 읽는다.
+// score와 collect 명령은 로컬 git만 읽는다.
 package main
 
 import (
@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/bot-loop/review-bot/finding"
 )
@@ -28,7 +29,7 @@ const (
 )
 
 const usage = `사용법: reviewbot validate --diff <파일> --findings <파일> [--out <파일>]
-` + recordUsage + "\n" + contextUsage + "\n" + planUsage + "\n" + scoreUsage + "\n" + analyzeUsage + "\n" + verifyUsage + "\n" + labelsUsage + "\n" + evalUsage
+` + recordUsage + "\n" + contextUsage + "\n" + planUsage + "\n" + scoreUsage + "\n" + analyzeUsage + "\n" + verifyUsage + "\n" + labelsUsage + "\n" + evalUsage + "\n" + collectUsage + "\n" + reportUsage
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -55,6 +56,10 @@ func run(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 			return runSample(args[1:], stderr)
 		case "eval":
 			return runEval(args[1:], newClient, stderr)
+		case "collect":
+			return runCollect(args[1:], time.Now(), stderr)
+		case "report":
+			return runReport(args[1:], time.Now(), stderr)
 		case "labels":
 			return runLabels(args[1:], stdout, stderr)
 		}
