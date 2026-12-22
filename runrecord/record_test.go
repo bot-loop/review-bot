@@ -1,0 +1,168 @@
+package runrecord
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/bot-loop/bot-record/record"
+)
+
+func valid() Run {
+	return Run{
+		BotVersion:    "0123abc",
+		Trigger:       "human",
+		Status:        "success",
+		DataScope:     "internal",
+		Repository:    "example/repo",
+		PRNumber:      7,
+		ReviewSHA:     "deadbeef",
+		PromptVersion: "p1",
+		RuleVersion:   "r1",
+		Provider:      "anthropic",
+	}
+}
+
+// readLines는 파일의 각 줄을 bot-record의 해석기로 다시 읽는다.
+func readLines(t *testing.T, path string) []record.Span {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasSuffix(data, []byte("\n")) {
+		t.Fatalf("줄 끝 없음: %q", data)
+	}
+	var spans []record.Span
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		r, err := record.DecodeRun(strings.NewReader(`{"attrs":` + line + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		spans = append(spans, r.Attrs)
+	}
+	return spans
+}
+
+func TestSpanJSONPassesValidate(t *testing.T) {
+	s, err := Span(valid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "out", "spans.jsonl")
+	if err := Append(path, s); err != nil {
+		t.Fatal(err)
+	}
+	got := readLines(t, path)
+	if len(got) != 1 {
+		t.Fatalf("줄 수 = %d", len(got))
+	}
+	if err := got[0].Validate([]string{"anthropic"}); err != nil {
+		t.Fatalf("Validate 실패: %v", err)
+	}
+	want := record.Span{
+		record.BotID:           "review-bot",
+		record.BotVersion:      "0123abc",
+		record.Trigger:         "human",
+		record.TaskKey:         "example/repo#7",
+		record.ExecutionStatus: "success",
+		record.DataScope:       "internal",
+		record.Repository:      "example/repo",
+		record.PRNumber:        int64(7),
+		record.ReviewSHA:       "deadbeef",
+		record.PromptVersion:   "p1",
+		record.RuleVersion:     "r1",
+		record.ProviderName:    "anthropic",
+	}
+	if len(got[0]) != len(want) {
+		t.Errorf("속성 = %v", got[0])
+	}
+	for k, v := range want {
+		if got[0][k] != v {
+			t.Errorf("%s = %#v, want %#v", k, got[0][k], v)
+		}
+	}
+}
+
+func TestAppendKeepsEarlierLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spans.jsonl")
+	for _, status := range []string{"success", "failure"} {
+		r := valid()
+		r.Status = status
+		s, err := Span(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Append(path, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := readLines(t, path)
+	if len(got) != 2 || got[0][record.ExecutionStatus] != "success" || got[1][record.ExecutionStatus] != "failure" {
+		t.Errorf("spans = %v", got)
+	}
+}
+
+func TestSpanRejects(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Run)
+		want   string
+	}{
+		{"버전 없음", func(r *Run) { r.BotVersion = "" }, record.BotVersion},
+		{"호출 방식 없음", func(r *Run) { r.Trigger = "" }, record.Trigger},
+		{"실행 상태 없음", func(r *Run) { r.Status = "" }, record.ExecutionStatus},
+		{"실행 상태 허용 밖", func(r *Run) { r.Status = "ok" }, record.ExecutionStatus},
+		{"데이터 범위 없음", func(r *Run) { r.DataScope = "" }, record.DataScope},
+		{"저장소 없음", func(r *Run) { r.Repository = "" }, record.Repository},
+		{"PR 번호 없음", func(r *Run) { r.PRNumber = 0 }, record.PRNumber},
+		{"PR 번호 음수", func(r *Run) { r.PRNumber = -1 }, record.PRNumber},
+		{"리뷰 커밋 없음", func(r *Run) { r.ReviewSHA = "" }, record.ReviewSHA},
+		{"프롬프트 버전 없음", func(r *Run) { r.PromptVersion = "" }, record.PromptVersion},
+		{"규칙 버전 없음", func(r *Run) { r.RuleVersion = "" }, record.RuleVersion},
+		{"고객 데이터를 외부 모델로", func(r *Run) { r.DataScope = "customer" }, "anthropic"},
+		{"목록에 없는 제공자", func(r *Run) { r.DataScope, r.InternalProviders = "customer", []string{"local"} }, "anthropic"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := valid()
+			c.mutate(&r)
+			s, err := Span(r)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q 포함", err, c.want)
+			}
+			if s != nil {
+				t.Errorf("실패했는데 span이 있음: %v", s)
+			}
+		})
+	}
+}
+
+func TestSpanAllowsCustomerDataOnInternalProvider(t *testing.T) {
+	r := valid()
+	r.DataScope, r.InternalProviders = "customer", []string{"anthropic"}
+	if _, err := Span(r); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSpanWithoutProvider(t *testing.T) {
+	r := valid()
+	r.Provider = ""
+	s, err := Span(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s[record.ProviderName]; ok {
+		t.Errorf("부르지 않은 모델 속성이 있음: %v", s)
+	}
+}
+
+func TestAppendReportsWriteError(t *testing.T) {
+	dir := t.TempDir()
+	if err := Append(dir, record.Span{}); err == nil {
+		t.Fatal("폴더에 쓰기는 실패해야 한다")
+	}
+}

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bot-loop/bot-record/record"
+
 	"github.com/bot-loop/review-bot/finding"
 )
 
@@ -182,6 +184,92 @@ func TestRunUsageErrors(t *testing.T) {
 			if stdout != "" || stderr == "" {
 				t.Errorf("stdout=%q stderr=%q", stdout, stderr)
 			}
+		})
+	}
+}
+
+func recordArgs(out string, extra ...string) []string {
+	args := []string{
+		"record", "--bot-version", "0123abc", "--trigger", "human", "--status", "success", "--data-scope", "internal",
+		"--repository", "example/repo", "--pr", "7", "--review-sha", "deadbeef", "--prompt-version", "p1", "--rule-version", "r1",
+		"--out", out,
+	}
+	return append(args, extra...)
+}
+
+func TestRunRecordWritesSpanLine(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out", "spans.jsonl")
+	code, stdout, stderr := exec(t, recordArgs(out)...)
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := record.DecodeRun(strings.NewReader(`{"attrs":` + string(data) + `}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run.Attrs.Validate(nil); err != nil {
+		t.Fatalf("Validate 실패: %v", err)
+	}
+	if run.Attrs[record.TaskKey] != "example/repo#7" {
+		t.Errorf("task_key = %v", run.Attrs[record.TaskKey])
+	}
+}
+
+func TestRunRecordDefaultOut(t *testing.T) {
+	t.Chdir(t.TempDir())
+	args := recordArgs("unused")
+	args = args[:len(args)-2] // --out 없이
+	if code, _, stderr := exec(t, args...); code != 0 {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	if _, err := os.Stat("out/spans.jsonl"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunRecordProviders(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "spans.jsonl")
+	customer := recordArgs(out, "--data-scope", "customer", "--provider", "local")
+	if code, _, stderr := exec(t, customer...); code != 1 || !strings.Contains(stderr, "local") {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	assertNoFile(t, out)
+	if code, _, stderr := exec(t, append(customer, "--internal-providers", "other,local")...); code != 0 {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestRunRecordFailures(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "spans.jsonl")
+	file := writeFile(t, dir, "file", "")
+	tests := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"검사 실패", recordArgs(out, "--status", "ok"), 1},
+		{"인자 없음", []string{"record", "--out", out}, 1},
+		{"모르는 플래그", recordArgs(out, "--nope"), 2},
+		{"PR 번호가 숫자 아님", recordArgs(out, "--pr", "x"), 2},
+		{"남는 인자", recordArgs(out, "extra"), 2},
+		{"빈 출력 경로", recordArgs(""), 2},
+		{"출력 폴더 자리에 파일", recordArgs(filepath.Join(file, "spans.jsonl")), 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := exec(t, tc.args...)
+			if code != tc.want {
+				t.Fatalf("code = %d, want %d (stderr=%q)", code, tc.want, stderr)
+			}
+			if stdout != "" || stderr == "" {
+				t.Errorf("stdout=%q stderr=%q", stdout, stderr)
+			}
+			assertNoFile(t, out)
 		})
 	}
 }

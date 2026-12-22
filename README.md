@@ -31,8 +31,9 @@
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
 | `.github/workflows/review.yml` | 재사용 리뷰 워크플로(분석 job, 게시 job 분리) | 계획 |
-| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`만 | 있음 |
+| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record` | 있음 |
 | `finding/` | 지적 형식과 검사 | 있음 |
+| `runrecord/` | 실행 한 번의 `record.Span` 생성과 파일 기록 | 있음 |
 | `rules/` | 심각도 상한, 질문형 문턱, 중복 규칙 설정 | 계획 |
 | `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | 계획 |
 | `score/` | 반영·Outdated·놓침 계산 | 계획 |
@@ -121,6 +122,29 @@ reviewbot validate --diff <diff 파일> --findings <지적 JSON> [--out <결과 
 
 지적 id는 `sha256(path \n 시작 \n 끝 \n 정규화한 본문)`의 앞 16자다. 정규화는 소문자로 바꾸고 공백을 하나로 합치는 것까지다(유니코드 정규화는 하지 않는다).
 
+## 실행 기록
+
+`reviewbot record`는 실행 한 번을 `bot-record`의 `record.Span`으로 만들어 검사하고 JSON 한 줄로 붙인다. OTLP 송신과 정의·예산 등록은 아직 없다(bot-loop/bot-runtime#41).
+
+```sh
+reviewbot record --bot-version <판> --trigger <human|schedule|interject|bot> \
+  --status <success|failure|timeout|undecidable> --data-scope <internal|customer> \
+  --repository <owner/name> --pr <번호> --review-sha <커밋> \
+  --prompt-version <판> --rule-version <판> \
+  [--provider <이름>] [--internal-providers <이름,...>] [--out <파일>]
+```
+
+- `bot.id`는 `review-bot`, `bot.task_key`는 `<저장소>#<PR 번호>`
+- `record.Span.Validate`의 필수 속성에 더해 `bot.repository`, `bot.pr_number`, `bot.review_sha`, `bot.prompt_version`, `bot.rule_version`도 필수
+- 고객 데이터(`--data-scope customer`)는 `--provider`가 `--internal-providers`에 없으면 검사 실패
+- `--out` 기본값은 `out/spans.jsonl`. 폴더가 없으면 만든다
+
+| 종료 코드 | 경우 |
+|---|---|
+| 0 | 한 줄 기록 |
+| 1 | 검사 실패. stderr에 걸린 항목을 모두 남기고 파일에는 쓰지 않는다 |
+| 2 | 사용법, 파일 쓰기 실패 |
+
 ## 검증
 
 ```sh
@@ -133,6 +157,8 @@ go test -race ./...
 ## 확인한 것과 못 한 것
 
 - 확인: `finding`·`cmd/reviewbot`의 단위 테스트(`go test -race ./...`), `git diff`로 만든 diff에 CLI 실행, 이유 코드 17개를 하나씩 빼면 해당 테스트가 실패함, `Sanitize` 퍼징 2분
+- 확인: `runrecord`·`record` 명령의 단위 테스트. 기록한 줄을 `bot-record`의 해석기로 다시 읽어 `Validate` 통과
+- 못 함: Actions에서 `record` 실행(리뷰 워크플로가 없음)
 - 못 함: 실제 모델 출력이 이 형식과 얼마나 맞는지(`bad_json`·`missing_field` 비율)
 - 못 함: GitHub가 `＠`를 멘션으로 처리하지 않는지, `&lt;`·`&amp;#64;`가 화면에 어떻게 보이는지. 테스트 저장소 PR 댓글로 확인해야 한다
 - 못 함: GitHub PR `.diff`와 `git diff` 출력의 차이(이름 바꿈 표기, 바이너리 줄). 테스트 데이터는 `git diff` 기준이다

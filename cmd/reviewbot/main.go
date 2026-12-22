@@ -22,22 +22,28 @@ const (
 // 종료 코드.
 const (
 	exitOK    = 0
-	exitInput = 1 // 입력 해석 불가
+	exitInput = 1 // 입력 해석 불가, 실행 기록 검사 실패
 	exitUsage = 2 // 사용법·파일 입출력
 )
 
-const usage = `사용법: reviewbot validate --diff <파일> --findings <파일> [--out <파일>]`
+const usage = `사용법: reviewbot validate --diff <파일> --findings <파일> [--out <파일>]
+` + recordUsage
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
 func run(args []string, _ io.Reader, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] != "validate" {
-		say(stderr, usage)
-		return exitUsage
+	if len(args) > 0 {
+		switch args[0] {
+		case "validate":
+			return runValidate(args[1:], stdout, stderr)
+		case "record":
+			return runRecord(args[1:], stderr)
+		}
 	}
-	return runValidate(args[1:], stdout, stderr)
+	say(stderr, usage)
+	return exitUsage
 }
 
 func runValidate(args []string, stdout, stderr io.Writer) int {
