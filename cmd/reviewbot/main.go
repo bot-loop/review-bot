@@ -1,4 +1,5 @@
 // Command reviewbot는 리뷰 봇의 규칙 코드 CLI다. 모델을 부르지 않고 네트워크도 쓰지 않는다.
+// score 명령은 로컬 git만 읽는다.
 package main
 
 import (
@@ -22,12 +23,12 @@ const (
 // 종료 코드.
 const (
 	exitOK    = 0
-	exitInput = 1 // 입력 해석 불가, 실행 기록 검사 실패
+	exitInput = 1 // 입력 해석 불가, 실행 기록 검사 실패, 채점 불가
 	exitUsage = 2 // 사용법·파일 입출력
 )
 
 const usage = `사용법: reviewbot validate --diff <파일> --findings <파일> [--out <파일>]
-` + recordUsage
+` + recordUsage + "\n" + scoreUsage
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -40,6 +41,8 @@ func run(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 			return runValidate(args[1:], stdout, stderr)
 		case "record":
 			return runRecord(args[1:], stderr)
+		case "score":
+			return runScore(args[1:], stdout, stderr)
 		}
 	}
 	say(stderr, usage)

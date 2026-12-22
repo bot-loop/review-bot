@@ -7,10 +7,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bot-loop/bot-record/record"
 
 	"github.com/bot-loop/review-bot/finding"
+	"github.com/bot-loop/review-bot/score"
+	"github.com/bot-loop/review-bot/score/scoretest"
 )
 
 const (
@@ -261,6 +264,105 @@ func TestRunRecordFailures(t *testing.T) {
 		{"출력 폴더 자리에 파일", recordArgs(filepath.Join(file, "spans.jsonl")), 2},
 	}
 	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			code, stdout, stderr := exec(t, tc.args...)
+			if code != tc.want {
+				t.Fatalf("code = %d, want %d (stderr=%q)", code, tc.want, stderr)
+			}
+			if stdout != "" || stderr == "" {
+				t.Errorf("stdout=%q stderr=%q", stdout, stderr)
+			}
+			assertNoFile(t, out)
+		})
+	}
+}
+
+// scoreFixture는 지적 줄이 머지 전에 바뀌고 머지 뒤에 한 번 더 바뀐 저장소다.
+func scoreFixture(t *testing.T) (common []string, dir string) {
+	t.Helper()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	r := scoretest.New(t)
+	review := r.Commit(at, map[string]*string{"a.go": scoretest.Text("one", "two")})
+	merge := r.Commit(at.Add(time.Hour), map[string]*string{"a.go": scoretest.Text("one", "fixed")})
+	r.Commit(at.Add(2*time.Hour), map[string]*string{"a.go": scoretest.Text("one", "fixed again")})
+	dir = t.TempDir()
+	findings := writeFile(t, dir, "result.json",
+		`{"version":1,"accepted":[{"id":"f1","path":"a.go","start_line":2,"end_line":2}],"rejected":[]}`)
+	comments := writeFile(t, dir, "comments.json",
+		`[{"id":9,"user":{"type":"User"},"path":"a.go","side":"RIGHT","original_commit_id":"`+review+`","original_line":1}]`)
+	return []string{
+		"--repo", r.Dir, "--repository", "example/repo", "--pr", "7", "--merge-sha", merge,
+		"--findings", findings, "--review-sha", review, "--comments", comments,
+	}, dir
+}
+
+func TestRunScore(t *testing.T) {
+	common, dir := scoreFixture(t)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{score.AppliedBeforeMerge, []string{"score", "merged"}},
+		{score.Outdated7d, []string{"score", "outdated", "--ref", "main"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append(tc.args, common...)
+			code, stdout, stderr := exec(t, args...)
+			if code != 0 || stderr != "" {
+				t.Fatalf("code=%d stderr=%q", code, stderr)
+			}
+			var rep score.Report
+			if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+				t.Fatal(err)
+			}
+			if rep.Name != tc.name || rep.PRNumber != 7 || len(rep.Scores) != 2 {
+				t.Fatalf("%s", stdout)
+			}
+			bot, human := rep.Scores[0], rep.Scores[1]
+			if bot.Author != score.Bot || bot.Value == nil || !*bot.Value ||
+				human.Author != score.Human || human.Value == nil || *human.Value {
+				t.Errorf("%s", stdout)
+			}
+			out := filepath.Join(dir, tc.name+".json")
+			if code, quiet, _ := exec(t, append(args, "--out", out)...); code != 0 || quiet != "" {
+				t.Fatalf("code=%d stdout=%q", code, quiet)
+			}
+			if data, err := os.ReadFile(out); err != nil || string(data) != stdout {
+				t.Errorf("파일 내용이 stdout과 다르다 (err=%v)", err)
+			}
+		})
+	}
+}
+
+func TestRunScoreErrors(t *testing.T) {
+	common, dir := scoreFixture(t)
+	bad := writeFile(t, dir, "bad.json", `{}`)
+	missing := filepath.Join(dir, "missing")
+	out := filepath.Join(dir, "out.json")
+	merged := func(extra ...string) []string {
+		return append(append([]string{"score", "merged", "--out", out}, common...), extra...)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"방식 없음", []string{"score"}, 2},
+		{"모르는 방식", append([]string{"score", "later"}, common...), 2},
+		{"대상 없음", []string{"score", "merged"}, 2},
+		{"--ref 없는 outdated", append([]string{"score", "outdated"}, common...), 2},
+		{"merged에 --ref", merged("--ref", "main"), 2},
+		{"--pr 0", merged("--pr", "0"), 2},
+		{"--review-sha 없이 --findings", merged("--review-sha", ""), 2},
+		{"입력 둘 다 없음", merged("--findings", "", "--review-sha", "", "--comments", ""), 2},
+		{"남는 인자", merged("extra"), 2},
+		{"없는 지적 파일", merged("--findings", missing), 2},
+		{"없는 댓글 파일", merged("--comments", missing), 2},
+		{"지적 결과 형식 아님", merged("--findings", bad), 1},
+		{"댓글 형식 아님", merged("--comments", bad), 1},
+		{"없는 머지 커밋", merged("--merge-sha", strings.Repeat("0", 40)), 1},
+		{"출력 폴더 없음", merged("--out", filepath.Join(missing, "out.json")), 2},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			code, stdout, stderr := exec(t, tc.args...)
 			if code != tc.want {
