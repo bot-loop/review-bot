@@ -3,6 +3,10 @@ name: review
 on:
   workflow_call:
     inputs:
+      model_provider:
+        description: 지적 모델 제공자
+        type: string
+        required: true
       model:
         description: 지적 모델 이름
         type: string
@@ -129,20 +133,45 @@ jobs:
             --data-scope "$DATA_SCOPE" \
             --test-artifact "$RUNNER_TEMP/test-artifact" \
             --out "$RUNNER_TEMP/context"
-      - name: 지적 생성
+      - id: finder
+        name: 지적 생성
         env:
+          PROVIDER: ${{ inputs.model_provider }}
           MODEL: ${{ inputs.model }}
           MODEL_API_KEY: ${{ secrets.model_api_key }}
         run: |
-          [ -n "$MODEL_API_KEY" ] || {
-            echo "::error::model_api_key 비밀값이 비어 있음"
-            exit 1
-          }
-          mkdir -p "$RUNNER_TEMP/analysis"
+          mkdir -p "$RUNNER_TEMP/analysis" "$RUNNER_TEMP/runs"
           "$RUNNER_TEMP/bin/reviewbot" analyze \
-            --context "$RUNNER_TEMP/context" --model "$MODEL" \
-            --out "$RUNNER_TEMP/analysis/findings.json"
+            --context "$RUNNER_TEMP/context" \
+            --provider "$PROVIDER" --model "$MODEL" \
+            --rules tool/rules --prompt tool/prompts/finder.md \
+            --out "$RUNNER_TEMP/analysis/findings.json" \
+            --run-out "$RUNNER_TEMP/runs/finder.json"
           cp "$RUNNER_TEMP/context/meta.json" "$RUNNER_TEMP/analysis/meta.json"
+      - id: record
+        name: 실행 기록
+        if: ${{ !cancelled() && steps.finder.outcome != 'skipped' }}
+        env:
+          TOOL_SHA: ${{ job.workflow_sha }}
+          DATA_SCOPE: ${{ inputs.data_scope }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          "$RUNNER_TEMP/bin/reviewbot" record \
+            --bot-version "$TOOL_SHA" --trigger human --data-scope "$DATA_SCOPE" \
+            --repository "$REPO" --pr "$PR_NUMBER" --review-sha "$HEAD_SHA" \
+            --model-runs "$RUNNER_TEMP/runs" \
+            --out "$RUNNER_TEMP/record/runs.jsonl"
+      - name: 실행 기록 보관
+        if: ${{ !cancelled() && steps.record.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reviewbot-record-pr${{ github.event.pull_request.number }}
+          path: ${{ runner.temp }}/record/runs.jsonl
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

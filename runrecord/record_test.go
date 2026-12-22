@@ -6,8 +6,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bot-loop/bot-record/record"
+
+	"github.com/bot-loop/review-bot/model"
 )
 
 func valid() Run {
@@ -164,5 +167,124 @@ func TestAppendReportsWriteError(t *testing.T) {
 	dir := t.TempDir()
 	if err := Append(dir, record.Span{}); err == nil {
 		t.Fatal("폴더에 쓰기는 실패해야 한다")
+	}
+}
+
+func stage(name, status string, start time.Time, cost *float64) model.Run {
+	return model.Run{
+		Version: 1, Stage: name, Status: status, Provider: "anthropic", RequestModel: name + "-model",
+		PromptVersion: name + "-prompt", RuleVersion: "r1", StartedAt: start, EndedAt: start.Add(2 * time.Second),
+		Calls: 1, InputTokens: 10, OutputTokens: 3, CostUSD: cost,
+	}
+}
+
+var stageStart = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+func modelBase() Run {
+	r := valid()
+	r.Status, r.PromptVersion, r.RuleVersion, r.Provider = "", "", "", ""
+	return r
+}
+
+func TestRecordModelRuns(t *testing.T) {
+	cost := 0.25
+	got, err := ModelRun(modelBase(), stage("finder", "success", stageStart, &cost),
+		stage("verifier", "timeout", stageStart.Add(3*time.Second), &cost))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "runs.jsonl")
+	if err := Append(path, got); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := record.DecodeRun(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run.Validate([]string{"anthropic"}); err != nil {
+		t.Fatalf("Validate 실패: %v", err)
+	}
+	for k, want := range map[string]any{
+		record.ExecutionStatus: "timeout", record.PromptVersion: "finder-prompt", record.RuleVersion: "r1",
+		record.ProviderName: "anthropic", record.InputTokens: int64(20), record.OutputTokens: int64(6),
+		record.CostUSD: 0.5, record.LatencyMs: int64(5000),
+	} {
+		if run.Attrs[k] != want {
+			t.Errorf("%s = %#v, want %#v", k, run.Attrs[k], want)
+		}
+	}
+	if _, ok := run.Attrs[record.RequestModel]; ok {
+		t.Error("실행 속성에는 모델 이름을 두지 않는다")
+	}
+	if len(run.Steps) != 2 || run.Steps[0].Name != "finder" || run.Steps[1].Attrs[record.RequestModel] != "verifier-model" ||
+		run.Steps[1].Attrs[record.LatencyMs] != int64(2000) {
+		t.Errorf("steps = %+v", run.Steps)
+	}
+}
+
+func TestRecordFinderFailureWins(t *testing.T) {
+	got, err := ModelRun(modelBase(), stage("finder", "undecidable", stageStart, nil),
+		stage("verifier", "success", stageStart, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Attrs[record.ExecutionStatus] != "undecidable" {
+		t.Errorf("status = %v", got.Attrs[record.ExecutionStatus])
+	}
+}
+
+func TestRecordUnknownCostOmitted(t *testing.T) {
+	cost := 0.25
+	got, err := ModelRun(modelBase(), stage("finder", "success", stageStart, &cost),
+		stage("verifier", "success", stageStart, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := got.Attrs[record.CostUSD]; ok {
+		t.Errorf("모르는 단계가 있는데 비용이 있음: %v", v)
+	}
+	if _, ok := got.Steps[1].Attrs[record.CostUSD]; ok || got.Steps[0].Attrs[record.CostUSD] != 0.25 {
+		t.Errorf("steps = %+v", got.Steps)
+	}
+}
+
+func TestRecordUncalledModelHasNoStep(t *testing.T) {
+	finder := stage("finder", "failure", stageStart, nil)
+	finder.Calls = 0
+	r := modelBase()
+	r.DataScope = "customer"
+	got, err := ModelRun(r, finder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{record.ProviderName, record.InputTokens, record.OutputTokens, record.CostUSD} {
+		if v, ok := got.Attrs[k]; ok {
+			t.Errorf("%s = %v", k, v)
+		}
+	}
+	if len(got.Steps) != 0 {
+		t.Errorf("steps = %+v", got.Steps)
+	}
+}
+
+func TestRecordRejectsInvalidRun(t *testing.T) {
+	cases := map[string]func(*Run, *model.Run){
+		"상태 허용 밖":     func(_ *Run, s *model.Run) { s.Status = "ok" },
+		"시작 시각 없음":    func(_ *Run, s *model.Run) { s.StartedAt = time.Time{} },
+		"규칙 판 없음":     func(_ *Run, s *model.Run) { s.RuleVersion = "" },
+		"고객 데이터를 외부로": func(r *Run, _ *model.Run) { r.DataScope = "customer" },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			r, s := modelBase(), stage("finder", "success", stageStart, nil)
+			mutate(&r, &s)
+			if got, err := ModelRun(r, s); err == nil {
+				t.Errorf("오류여야 한다: %+v", got)
+			}
+		})
 	}
 }

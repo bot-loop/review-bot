@@ -1,4 +1,4 @@
-// Package runrecord는 리뷰 실행 한 번을 bot-record의 record.Span으로 만들어 JSON Lines 파일에 남긴다.
+// Package runrecord는 리뷰 실행 한 번을 bot-record의 record.Span이나 record.Run으로 만들어 JSON Lines 파일에 남긴다.
 package runrecord
 
 import (
@@ -10,6 +10,8 @@ import (
 	"slices"
 
 	"github.com/bot-loop/bot-record/record"
+
+	"github.com/bot-loop/review-bot/model"
 )
 
 const botID = "review-bot"
@@ -39,6 +41,88 @@ type Run struct {
 
 // Span은 r을 record.Span으로 만들고 검사한다. 하나라도 어긋나면 span 없이 오류를 돌려준다.
 func Span(r Run) (record.Span, error) {
+	s := attrs(r)
+	if err := errors.Join(append(requiredErrors(s), s.Validate(external(r.InternalProviders, r.Provider)))...); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// ModelRun은 모델 단계 기록을 묶어 record.Run을 만들고 검사한다. stages의 첫째는 지적 단계다.
+// r의 Status, PromptVersion, RuleVersion, Provider는 stages에서 정하므로 쓰지 않는다.
+func ModelRun(r Run, stages ...model.Run) (record.Run, error) {
+	var none record.Run
+	if len(stages) == 0 {
+		return none, errors.New("모델 단계 기록이 없다")
+	}
+	finder := stages[0]
+	r.PromptVersion, r.RuleVersion, r.Provider = finder.PromptVersion, finder.RuleVersion, ""
+
+	out := record.Run{Start: finder.StartedAt, End: finder.EndedAt}
+	r.Status = finder.Status
+	var providers []string
+	var inputTokens, outputTokens int64
+	var cost float64
+	costKnown := true
+	for i, st := range stages {
+		// 지적 단계가 성공이면 뒤 단계의 상태가 실행의 상태다.
+		if i > 0 && finder.Status == "success" {
+			r.Status = st.Status
+		}
+		if st.StartedAt.Before(out.Start) {
+			out.Start = st.StartedAt
+		}
+		if st.EndedAt.After(out.End) {
+			out.End = st.EndedAt
+		}
+		// 부르지 않은 모델은 단계로 남기지 않는다.
+		if st.Calls == 0 {
+			continue
+		}
+		if r.Provider == "" {
+			r.Provider = st.Provider
+		}
+		providers = append(providers, st.Provider)
+		inputTokens += st.InputTokens
+		outputTokens += st.OutputTokens
+		step := record.Span{
+			record.ProviderName:    st.Provider,
+			record.RequestModel:    st.RequestModel,
+			record.InputTokens:     st.InputTokens,
+			record.OutputTokens:    st.OutputTokens,
+			record.LatencyMs:       st.EndedAt.Sub(st.StartedAt).Milliseconds(),
+			record.PromptVersion:   st.PromptVersion,
+			record.ExecutionStatus: st.Status,
+		}
+		if st.ResponseModel != "" {
+			step[record.ResponseModel] = st.ResponseModel
+		}
+		if st.CostUSD == nil {
+			costKnown = false
+		} else {
+			cost += *st.CostUSD
+			step[record.CostUSD] = *st.CostUSD
+		}
+		out.Steps = append(out.Steps, record.Step{Name: st.Stage, Start: st.StartedAt, End: st.EndedAt, Attrs: step})
+	}
+
+	out.Attrs = attrs(r)
+	out.Attrs[record.LatencyMs] = out.End.Sub(out.Start).Milliseconds()
+	if len(out.Steps) > 0 {
+		out.Attrs[record.InputTokens] = inputTokens
+		out.Attrs[record.OutputTokens] = outputTokens
+		if costKnown {
+			out.Attrs[record.CostUSD] = cost
+		}
+	}
+	errs := append(requiredErrors(out.Attrs), out.Validate(external(r.InternalProviders, providers...)))
+	if err := errors.Join(errs...); err != nil {
+		return none, err
+	}
+	return out, nil
+}
+
+func attrs(r Run) record.Span {
 	s := record.Span{record.BotID: botID}
 	for k, v := range map[string]string{
 		record.BotVersion:      r.BotVersion,
@@ -62,26 +146,33 @@ func Span(r Run) (record.Span, error) {
 	if r.Repository != "" && r.PRNumber > 0 {
 		s[record.TaskKey] = fmt.Sprintf("%s#%d", r.Repository, r.PRNumber)
 	}
+	return s
+}
 
-	var external []string
-	if r.Provider != "" && !slices.Contains(r.InternalProviders, r.Provider) {
-		external = []string{r.Provider}
+// external은 providers 중 internal에 없는 것이다.
+func external(internal []string, providers ...string) []string {
+	var out []string
+	for _, p := range providers {
+		if p != "" && !slices.Contains(internal, p) {
+			out = append(out, p)
+		}
 	}
-	errs := []error{s.Validate(external)}
+	return out
+}
+
+func requiredErrors(s record.Span) []error {
+	var errs []error
 	for _, k := range reviewRequired {
 		if _, ok := s[k]; !ok {
 			errs = append(errs, fmt.Errorf("리뷰 필수 속성 없음: %s", k))
 		}
 	}
-	if err := errors.Join(errs...); err != nil {
-		return nil, err
-	}
-	return s, nil
+	return errs
 }
 
-// Append는 s를 path 끝에 JSON 한 줄로 붙인다. 폴더가 없으면 만든다.
-func Append(path string, s record.Span) (err error) {
-	line, err := json.Marshal(s)
+// Append는 v(record.Span 또는 record.Run)를 path 끝에 JSON 한 줄로 붙인다. 폴더가 없으면 만든다.
+func Append(path string, v any) (err error) {
+	line, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}

@@ -15,7 +15,8 @@ import (
 
 const (
 	noSeverityRules = "version: 1\nrules: []\n"
-	goodReview      = "version: 1\nquestion:\n  confidence_below: 0.7\nduplicate:\n  similarity_at_least: 0.6\n"
+	goodReview      = "version: 1\nquestion:\n  confidence_below: 0.7\nduplicate:\n  similarity_at_least: 0.6\n" + goodFinder
+	goodFinder      = "finder:\n  max_input_bytes: 1000\n  max_output_tokens: 100\n  timeout_seconds: 900\n"
 )
 
 func rulesDir(t *testing.T, severity, review string) string {
@@ -43,6 +44,10 @@ func TestLoadRejects(t *testing.T) {
 	question := func(v string) string { return "version: 1\nquestion:\n  confidence_below: " + v + "\n" }
 	review := func(v string) string { return question(v) + "duplicate:\n  similarity_at_least: 0.6\n" }
 	duplicate := func(v string) string { return question("0.7") + "duplicate:\n  similarity_at_least: " + v + "\n" }
+	finder := func(input, output, timeout string) string {
+		return question("0.7") + "duplicate:\n  similarity_at_least: 0.6\nfinder:\n  max_input_bytes: " + input +
+			"\n  max_output_tokens: " + output + "\n  timeout_seconds: " + timeout + "\n"
+	}
 	cases := []struct {
 		name, severity, review, want string
 	}{
@@ -82,6 +87,12 @@ func TestLoadRejects(t *testing.T) {
 		{"similarity_negative", noSeverityRules, duplicate("-0.1"), "1 이하"},
 		{"similarity_above_one", noSeverityRules, duplicate("1.1"), "1 이하"},
 		{"similarity_nan", noSeverityRules, duplicate(".nan"), "1 이하"},
+		{"review_no_finder", noSeverityRules, review("0.7"), "모두 있어야"},
+		{"finder_missing_key", noSeverityRules, review("0.7") + "finder: {max_input_bytes: 1, max_output_tokens: 1}\n", "모두 있어야"},
+		{"finder_zero_input", noSeverityRules, finder("0", "1", "1"), "1 이상"},
+		{"finder_zero_output", noSeverityRules, finder("1", "0", "1"), "1 이상"},
+		{"finder_zero_timeout", noSeverityRules, finder("1", "1", "0"), "1 이상"},
+		{"finder_long_timeout", noSeverityRules, finder("1", "1", "901"), "900 이하"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -138,5 +149,8 @@ func TestShippedRules(t *testing.T) {
 	}
 	if r.Form(0.7) != Statement || r.Form(0.69) != Question {
 		t.Error("문턱은 0.7이어야 한다")
+	}
+	if got, want := r.Finder(), (Finder{MaxInputBytes: 524288, MaxOutputTokens: 16000, TimeoutSeconds: 300}); got != want {
+		t.Errorf("finder = %+v, want %+v", got, want)
 	}
 }
