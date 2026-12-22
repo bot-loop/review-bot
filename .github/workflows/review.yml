@@ -11,6 +11,14 @@ on:
         description: 지적 모델 이름
         type: string
         required: true
+      verifier_provider:
+        description: 검증 모델 제공자
+        type: string
+        required: true
+      verifier_model:
+        description: 검증 모델 이름
+        type: string
+        required: true
       data_scope:
         description: internal 또는 customer. customer면 모델을 부르지 않고 실패
         type: string
@@ -21,7 +29,10 @@ on:
         default: ""
     secrets:
       model_api_key:
-        description: 모델 키. analyze job의 모델 호출 단계에만 전달
+        description: 지적 모델 키. analyze job의 「지적 생성」 단계에만 전달
+        required: false
+      verifier_api_key:
+        description: 검증 모델 키. analyze job의 「지적 검증」 단계에만 전달
         required: false
 
 permissions: {}
@@ -148,6 +159,20 @@ jobs:
             --out "$RUNNER_TEMP/analysis/findings.json" \
             --run-out "$RUNNER_TEMP/runs/finder.json"
           cp "$RUNNER_TEMP/context/meta.json" "$RUNNER_TEMP/analysis/meta.json"
+      - id: verifier
+        name: 지적 검증
+        env:
+          PROVIDER: ${{ inputs.verifier_provider }}
+          MODEL: ${{ inputs.verifier_model }}
+          MODEL_API_KEY: ${{ secrets.verifier_api_key }}
+        run: |
+          "$RUNNER_TEMP/bin/reviewbot" verify \
+            --context "$RUNNER_TEMP/context" --repo-dir base \
+            --findings "$RUNNER_TEMP/analysis/findings.json" \
+            --provider "$PROVIDER" --model "$MODEL" \
+            --rules tool/rules --prompt tool/prompts/verifier.md \
+            --out "$RUNNER_TEMP/analysis/verdicts.json" \
+            --run-out "$RUNNER_TEMP/runs/verifier.json"
       - id: record
         name: 실행 기록
         if: ${{ !cancelled() && steps.finder.outcome != 'skipped' }}
@@ -179,6 +204,7 @@ jobs:
           path: |
             ${{ runner.temp }}/analysis/meta.json
             ${{ runner.temp }}/analysis/findings.json
+            ${{ runner.temp }}/analysis/verdicts.json
           if-no-files-found: error
           retention-days: 7
 

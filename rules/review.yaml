@@ -8,3 +8,8 @@ finder:
   max_input_bytes: 524288
   max_output_tokens: 16000
   timeout_seconds: 300
+verifier:
+  max_findings: 20
+  max_file_bytes: 262144
+  max_output_tokens: 4000
+  timeout_seconds: 480

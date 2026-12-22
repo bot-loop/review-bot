@@ -288,3 +288,33 @@ func TestRecordRejectsInvalidRun(t *testing.T) {
 		})
 	}
 }
+
+func TestRecordVerdictCounts(t *testing.T) {
+	finder, verifier := stage("finder", "success", stageStart, nil), stage("verifier", "success", stageStart, nil)
+	verifier.Verdicts = map[string]int{
+		"confirmed_by_test": 1, "confirmed_by_source": 2, "refuted_by_test": 3, "unverified": 4,
+	}
+	got, err := ModelRun(modelBase(), finder, verifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]int64{
+		record.Verified: 3, record.Unverified: 4, record.Refuted: 3,
+		"bot.verified_by_test": 1, "bot.verified_by_source": 2,
+	} {
+		if got.Attrs[k] != want {
+			t.Errorf("%s = %#v, want %d", k, got.Attrs[k], want)
+		}
+	}
+	// 판정을 내지 못한 실행에는 0도 적지 않는다.
+	verifier.Verdicts = nil
+	got, err = ModelRun(modelBase(), finder, verifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{record.Verified, record.Unverified, record.Refuted, "bot.verified_by_test", "bot.verified_by_source"} {
+		if v, ok := got.Attrs[k]; ok {
+			t.Errorf("%s = %#v", k, v)
+		}
+	}
+}

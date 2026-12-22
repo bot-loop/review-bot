@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/bot-loop/review-bot/finding"
+	"github.com/bot-loop/review-bot/verify"
 )
 
 const boundRules = `version: 1
@@ -76,5 +77,21 @@ func TestFormApply(t *testing.T) {
 	it := r.Apply(finding.Finding{Path: "capped/a", Severity: finding.SeverityLow, SeverityRaw: finding.SeverityCritical, Confidence: 0.1})
 	if it.Severity != finding.SeverityMedium || it.SeverityRaw != finding.SeverityCritical || it.Form != Question {
 		t.Errorf("item = %+v", it)
+	}
+}
+
+func TestGradedUnverifiedIsQuestion(t *testing.T) {
+	for _, c := range []struct {
+		grade      verify.Grade
+		form, want Form
+	}{
+		{verify.Unverified, Statement, Question},
+		{verify.ConfirmedByTest, Question, Question},
+		{verify.ConfirmedBySource, Question, Question},
+		{verify.ConfirmedBySource, Statement, Statement},
+	} {
+		if got := (Item{Form: c.form}).Graded(c.grade, ""); got.Form != c.want || got.Grade != c.grade {
+			t.Errorf("%s %s: %+v", c.grade, c.form, got)
+		}
 	}
 }

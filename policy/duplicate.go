@@ -3,10 +3,15 @@ package policy
 import (
 	"strings"
 	"unicode"
+
+	"github.com/bot-loop/review-bot/verify"
 )
 
 // ReasonDuplicate는 중복이라 뺀 지적의 이유다. 값은 bot-record의 record.Duplicate와 같다.
 const ReasonDuplicate = "duplicate"
+
+// ReasonRefutedByTest는 테스트로 반증돼 뺀 지적의 이유다.
+const ReasonRefutedByTest = string(verify.RefutedByTest)
 
 // Withheld는 규칙으로 표시에서 뺀 지적이다.
 type Withheld struct {

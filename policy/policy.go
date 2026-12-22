@@ -28,6 +28,7 @@ type Rules struct {
 	confidenceBelow   float64
 	similarityAtLeast float64
 	finder            Finder
+	verifier          Verifier
 }
 
 // Finder는 지적 모델 호출의 한도다.
@@ -35,6 +36,14 @@ type Finder struct {
 	MaxInputBytes   int // 시스템 지시와 입력을 합친 바이트
 	MaxOutputTokens int
 	TimeoutSeconds  int
+}
+
+// Verifier는 검증 모델 호출의 한도다.
+type Verifier struct {
+	MaxFindings     int // 한 실행에서 검증하는 지적 수
+	MaxFileBytes    int
+	MaxOutputTokens int
+	TimeoutSeconds  int // 모든 호출에 함께 건다
 }
 
 type severityRule struct {
@@ -65,6 +74,12 @@ type reviewDoc struct {
 		MaxOutputTokens *int `yaml:"max_output_tokens"`
 		TimeoutSeconds  *int `yaml:"timeout_seconds"`
 	} `yaml:"finder"`
+	Verifier *struct {
+		MaxFindings     *int `yaml:"max_findings"`
+		MaxFileBytes    *int `yaml:"max_file_bytes"`
+		MaxOutputTokens *int `yaml:"max_output_tokens"`
+		TimeoutSeconds  *int `yaml:"timeout_seconds"`
+	} `yaml:"verifier"`
 }
 
 // maxTimeoutSeconds는 모델 호출 시간 제한의 상한이다.
@@ -98,6 +113,9 @@ func Load(dir string) (Rules, error) {
 	if r.finder, err = finderLimits(rev); err != nil {
 		return none, fmt.Errorf("%s: %w", reviewFile, err)
 	}
+	if r.verifier, err = verifierLimits(rev); err != nil {
+		return none, fmt.Errorf("%s: %w", reviewFile, err)
+	}
 	sum := sha256.Sum256([]byte(string(sevData) + "\x00" + string(revData)))
 	r.version = hex.EncodeToString(sum[:])[:12]
 	return r, nil
@@ -108,6 +126,9 @@ func (r Rules) Version() string { return r.version }
 
 // Finder는 지적 모델 호출의 한도다.
 func (r Rules) Finder() Finder { return r.finder }
+
+// Verifier는 검증 모델의 한도다.
+func (r Rules) Verifier() Verifier { return r.verifier }
 
 func loadFile(dir, name string, v any) ([]byte, error) {
 	data, err := os.ReadFile(filepath.Join(dir, name))
@@ -213,4 +234,20 @@ func finderLimits(doc reviewDoc) (Finder, error) {
 		return Finder{}, fmt.Errorf("finder의 값은 1 이상이고 timeout_seconds는 %d 이하여야 한다", maxTimeoutSeconds)
 	}
 	return f, nil
+}
+
+// verifierLimits는 checkVersion을 지난 문서에서 검증 모델의 한도를 읽는다.
+func verifierLimits(doc reviewDoc) (Verifier, error) {
+	in := doc.Verifier
+	if in == nil || in.MaxFindings == nil || in.MaxFileBytes == nil || in.MaxOutputTokens == nil || in.TimeoutSeconds == nil {
+		return Verifier{}, errors.New("verifier의 max_findings, max_file_bytes, max_output_tokens, timeout_seconds가 모두 있어야 한다")
+	}
+	v := Verifier{
+		MaxFindings: *in.MaxFindings, MaxFileBytes: *in.MaxFileBytes,
+		MaxOutputTokens: *in.MaxOutputTokens, TimeoutSeconds: *in.TimeoutSeconds,
+	}
+	if v.MaxFindings < 1 || v.MaxFileBytes < 1 || v.MaxOutputTokens < 1 || v.TimeoutSeconds < 1 || v.TimeoutSeconds > maxTimeoutSeconds {
+		return Verifier{}, fmt.Errorf("verifier의 값은 1 이상이고 timeout_seconds는 %d 이하여야 한다", maxTimeoutSeconds)
+	}
+	return v, nil
 }

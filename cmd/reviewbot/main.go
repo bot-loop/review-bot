@@ -1,4 +1,4 @@
-// Command reviewbot는 리뷰 봇의 CLI다. analyze만 모델을 부르고, 나머지 명령은 모델도 네트워크도 쓰지 않는 규칙 코드다.
+// Command reviewbot는 리뷰 봇의 CLI다. analyze와 verify만 모델을 부르고, 나머지 명령은 모델도 네트워크도 쓰지 않는 규칙 코드다.
 // score 명령은 로컬 git만 읽는다.
 package main
 
@@ -28,7 +28,7 @@ const (
 )
 
 const usage = `사용법: reviewbot validate --diff <파일> --findings <파일> [--out <파일>]
-` + recordUsage + "\n" + contextUsage + "\n" + planUsage + "\n" + scoreUsage + "\n" + analyzeUsage
+` + recordUsage + "\n" + contextUsage + "\n" + planUsage + "\n" + scoreUsage + "\n" + analyzeUsage + "\n" + verifyUsage
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
@@ -47,6 +47,8 @@ func run(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 			return runContext(args[1:], stderr)
 		case "analyze":
 			return runAnalyze(args[1:], newClient, stderr)
+		case "verify":
+			return runVerify(args[1:], newClient, stderr)
 		case "plan":
 			return runPlan(args[1:], stderr)
 		}

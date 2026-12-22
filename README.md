@@ -11,6 +11,7 @@
 
 - 지적 모델이 diff를 읽고 지적(finding)을 낸다
 - 검증 모델은 다른 입력(해당 커밋의 파일 전체, 테스트 결과)으로 지적마다 근거 줄과 반례만 확인한다
+- 규칙 코드가 검증 모델의 주장을 파일 내용·테스트 로그와 대조해 네 등급을 정한다
 - 규칙 코드가 지적 형식, 줄 범위, 심각도 상한, 중복을 검사한다
 - 확신 문턱 미만 지적은 질문형으로 바꿔 게시한다
 - 머지 뒤 지적별 머지 전 반영, 7일 Outdated, 14일 안 revert·후속 수정을 계산해 Score로 기록한다
@@ -31,13 +32,14 @@
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
 | `.github/workflows/review.yml` | 재사용 리뷰 워크플로(test·analyze·publish job 분리) | 있음. 연결한 모델 제공자가 없어 analyze job은 실패 |
-| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `plan`, `score` | 있음 |
+| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `score` | 있음 |
 | `finding/` | 지적 형식과 검사 | 있음 |
 | `model/` | 모델 호출 인터페이스, 실행 기록 형식, 테스트용 가짜. 제공자 어댑터는 계획 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span`·`record.Run` 생성과 파일 기록 | 있음 |
-| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적 모델 호출 한도 설정 | 있음 |
+| `verify/` | 검증 주장을 네 등급으로 판정 | 있음 |
+| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도 설정 | 있음 |
 | `policy/` | 규칙 파일 읽기, 심각도·표현·중복 판정 | 있음 |
-| `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | `finder.md` 있음 |
+| `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | `finder.md`, `verifier.md` 있음 |
 | `score/` | 반영·Outdated 계산. 놓침은 계획 | 있음 |
 | `goldset/` | 정답 PR 세트 | 계획 |
 | `examples/caller.yml` | 호출 저장소용 진입 워크플로 예시 | 있음 |
@@ -69,7 +71,7 @@
 [examples/caller.yml](examples/caller.yml)을 호출 저장소의 `.github/workflows/`에 복사한다. 계약은 [docs/design/tasks/rb-7.md](docs/design/tasks/rb-7.md)와 [docs/design/v0.1-rules.md](docs/design/v0.1-rules.md)에 있다. 두 문서가 다르면 v0.1-rules.md를 따른다.
 
 - `uses:`의 0 40개는 이 저장소 main의 커밋 SHA로 바꾼다. 그대로 두면 실행이 실패한다
-- 지금은 연결한 모델 제공자가 없어(#4) 어떤 `model_provider`를 줘도 analyze job이 `unknown_provider`로 실패한다
+- 지금은 연결한 모델 제공자가 없어(#4) 어떤 `model_provider`·`verifier_provider`를 줘도 analyze job이 `unknown_provider`로 실패한다
 - 호출 job에는 `contents: read`와 `pull-requests: write`를 준다
 - 이벤트는 `pull_request`만 된다. 다른 이벤트로 부르면 test job이 실패한다
 - 포크 PR과 Dependabot PR은 자동 리뷰 대상이 아니다. 사람 검토 표시도 붙지 않는다
@@ -79,9 +81,12 @@
 |---|---|---|
 | `model_provider` | 예 | 지적 모델 제공자 |
 | `model` | 예 | 지적 모델 이름 |
+| `verifier_provider` | 예 | 검증 모델 제공자 |
+| `verifier_model` | 예 | 검증 모델 이름 |
 | `data_scope` | 예 | `internal` 또는 `customer`. `customer`면 모델 호출 전에 실패 |
 | `test_command` | 아니요 | test job이 실행할 명령. 비우면 실행하지 않음 |
-| `model_api_key`(비밀값) | 아니요 | 모델 키. 비어 있으면 analyze job이 실패 |
+| `model_api_key`(비밀값) | 아니요 | 지적 모델 키. 비어 있으면 analyze job이 실패 |
+| `verifier_api_key`(비밀값) | 아니요 | 검증 모델 키. 비어 있으면 analyze job이 실패 |
 
 이 워크플로 안에서 막을 수 없는 것: 저장소에 쓸 수 있는 사람은 PR에서 호출 파일을 고쳐 리뷰를 없애거나 키를 빼낼 수 있다. 호출 저장소에서 다음을 한다.
 
@@ -159,7 +164,7 @@ publish job의 `reviewbot plan --rules <폴더>`가 `rules/`를 읽어 적용한
 | 파일 | 값 |
 |---|---|
 | `rules/severity.yaml` | 경로 glob별 `max`·`min`. 위에서부터 처음 맞는 규칙 하나만 적용. `**`는 경로 조각 0개 이상 |
-| `rules/review.yaml` | `question.confidence_below`. 확신이 이 값 미만이면 질문형(측정 전 임시값 0.7). `duplicate.similarity_at_least`. 본문 유사도가 이 값 이상이면 중복 후보(임시값 0.6) |
+| `rules/review.yaml` | `question.confidence_below`. 확신이 이 값 미만이면 질문형(측정 전 임시값 0.7). `duplicate.similarity_at_least`. 본문 유사도가 이 값 이상이면 중복 후보(임시값 0.6). `finder`, `verifier`는 모델 호출 한도 |
 
 - 상한·하한을 적용한 값은 `severity`, 모델 원값은 `severity_raw`로 `result.json`에 함께 남는다
 - 질문형은 버리지 않고 게시한다. 댓글에 심각도를 적지 않고, 지적 뒤에 놓는다
@@ -184,6 +189,7 @@ reviewbot record --bot-version <판> --trigger <human|schedule|interject|bot> \
 - `record.Span.Validate`의 필수 속성에 더해 `bot.repository`, `bot.pr_number`, `bot.review_sha`, `bot.prompt_version`, `bot.rule_version`도 필수
 - 고객 데이터(`--data-scope customer`)는 `--provider`가 `--internal-providers`에 없으면 검사 실패
 - `--out` 기본값은 `out/spans.jsonl`. 폴더가 없으면 만든다
+- `--model-runs`의 `verifier.json`에 판정 개수가 있으면 `bot.verified`(테스트로 확인 + 소스로만 확인), `bot.unverified`, `bot.refuted`, `bot.verified_by_test`, `bot.verified_by_source`를 적는다
 - `--model-runs <폴더>`: `finder.json`은 필수, `verifier.json`은 있으면 읽는다. `--status`, `--prompt-version`, `--rule-version`, `--provider`는 함께 줄 수 없다(종료 코드 2). 토큰 합계와 지연을 더하고, 비용은 모든 단계가 알 때만 적는다. 모델을 부르지 않은 단계는 `steps`에 넣지 않는다
 
 | 종료 코드 | 경우 |
@@ -212,6 +218,29 @@ MODEL_API_KEY=… reviewbot analyze --context <폴더> --provider <이름> --mod
 | `timeout` | `timeout` | `finder.timeout_seconds` 초과 | 1 |
 | `failure` | `call_failed` | 그 밖의 호출 오류 | 1 |
 | `failure` | `unknown_provider`, `no_api_key`, `input_too_large`, `data_scope`, `bad_input` | 호출 전에 멈춤. `bad_input`은 읽은 입력·규칙 파일을 해석할 수 없음 | 1 |
+
+## 지적 검증
+
+`reviewbot verify`는 `validate`를 통과한 지적마다 검증 모델을 한 번 부른다. 모델에게는 지적의 경로·줄·본문·근거 줄·반례, head 커밋의 그 파일 전체, test job의 상태와 로그 끝부분만 준다. 심각도·분류·확신, diff, 저장소 규칙, 다른 지적은 주지 않는다. 프롬프트는 `prompts/verifier.md`다.
+
+```sh
+MODEL_API_KEY=… reviewbot verify --context <폴더> --repo-dir <폴더> --findings <findings.json> \
+  --provider <이름> --model <이름> --rules <폴더> --prompt <파일> --out <verdicts.json> --run-out <run.json>
+```
+
+| 등급 | 댓글의 「확인:」 | 조건(규칙 코드가 판정) | 게시 |
+|---|---|---|---|
+| `confirmed_by_test` | 테스트로 확인 | `supports`, 소스 근거, 테스트 근거, test job `failed` | 확신 문턱에 따라 지적 또는 질문 |
+| `refuted_by_test` | 게시하지 않음 | `contradicts`, 소스 근거, 테스트 근거, test job `passed` | 빼고 `result.json`의 `withheld`에 남김 |
+| `confirmed_by_source` | 소스로만 확인 | `supports`, 소스 근거, 테스트 조건 미달 | 확신 문턱에 따라 지적 또는 질문 |
+| `unverified` | 미검증 | 그 밖 전부 | 확신과 관계없이 질문 |
+
+- 소스 근거: 모델이 옮긴 줄(1~20개)이 모두 파일의 그 줄과 같고, 한 줄 이상이 지적의 줄 범위나 `evidence_lines` 안
+- 테스트 근거: 옮긴 로그 줄이 로그의 한 줄과 같고, 3바이트 이상의 테스트 이름이 그 줄에 있음
+- 지적 하나에 판정은 하나다. `verdicts.json`에 같은 id가 둘이면 `plan`이 거부한다. 모델 동의 수는 등급에 쓰지 않는다
+- 동시에 4개까지 부른다. `verifier.max_findings`를 넘는 지적(심각도 낮은 쪽)은 부르지 않고 `unverified`다. 시간 제한은 전체에 건다. 32KiB를 넘는 응답은 읽지 않는다
+- 호출 오류·시간 초과·형식 오류는 해당 지적을 `unverified`로 두고 종료 코드 0이다. run 파일의 `status`는 `failure`·`timeout`·`undecidable`
+- 키 없음, 모르는 제공자, `customer`, 입력 해석 불가는 `verdicts.json` 없이 종료 코드 1이다
 
 ## 채점
 
@@ -284,6 +313,9 @@ bash scripts/lint-workflows.sh
 - 확인: `finding`·`cmd/reviewbot`의 단위 테스트(`go test -race ./...`), `git diff`로 만든 diff에 CLI 실행, 이유 코드 17개를 하나씩 빼면 해당 테스트가 실패함, `Sanitize` 퍼징 2분
 - 확인: `runrecord`·`record` 명령의 단위 테스트. 기록한 줄을 `bot-record`의 해석기로 다시 읽어 `Validate` 통과
 - 확인: `score`의 단위 테스트. 고정 git 저장소로 반영·미반영·줄 이동·파일 삭제, 봇 지적과 사람 댓글의 작성 주체 구분, 7일 창 경계
+- 확인: `verify`의 단위 테스트(네 등급, 손으로 쓴 응답과 가짜 클라이언트), 검증 실패가 `plan`까지 질문으로 남음
+- 못 함: 실제 검증 모델 호출과 근거 일치율. 로그 한 줄이 지적과 관련 있는지(규칙 코드는 줄과 이름이 로그에 있는지만 봄)
+- 못 막음: 테스트 로그는 PR 코드가 꾸밀 수 있다. 반증에 소스 근거를 함께 요구하지만, 모든 지적이 반증되면 리뷰를 게시하지 않아 개수는 실행 요약과 `result.json`에만 남는다
 - 확인: `analyze`의 단위 테스트(손으로 쓴 응답과 가짜 클라이언트), `analyze` → `validate` 연결, `--model-runs` 기록
 - 못 함: 실제 모델 호출. 코드 울타리 없이 JSON만 내는 비율, 줄 번호 정확도, 토큰·시간 한도가 맞는지
 - 못 함: 모델이 diff 안의 지시를 따르지 않는지. 구간 표식은 입력을 구분할 뿐 주입을 막지 못한다
@@ -297,4 +329,4 @@ bash scripts/lint-workflows.sh
 - 못 함: GitHub가 `＠`를 멘션으로 처리하지 않는지, `&lt;`·`&amp;#64;`가 화면에 어떻게 보이는지. 테스트 저장소 PR 댓글로 확인해야 한다
 - 못 함: GitHub PR `.diff`와 `git diff` 출력의 차이(이름 바꿈 표기, 바이너리 줄). 테스트 데이터는 `git diff` 기준이다
 - `severity` 네 단계와 `category` 형식은 `bot-record`에 정의가 없어 이 저장소에서 정했다. 집계 전에 바꾸려면 지금 정해야 한다
-- 모델 제공자 어댑터, 검증, 놓침 계산은 구현 전이다
+- 모델 제공자 어댑터, 놓침 계산은 구현 전이다

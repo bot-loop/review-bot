@@ -12,9 +12,16 @@ import (
 	"github.com/bot-loop/bot-record/record"
 
 	"github.com/bot-loop/review-bot/model"
+	"github.com/bot-loop/review-bot/verify"
 )
 
 const botID = "review-bot"
+
+// 「확인」을 근거로 나눈 값. bot-record의 이름 표에는 없어 bot. 접두사의 정수로 남긴다.
+const (
+	verifiedByTest   = "bot.verified_by_test"
+	verifiedBySource = "bot.verified_by_source"
+)
 
 // 리뷰 실행을 다시 채점하는 데 필요한 속성. record.Span.Validate는 요구하지 않는다.
 var reviewRequired = []string{
@@ -114,6 +121,18 @@ func ModelRun(r Run, stages ...model.Run) (record.Run, error) {
 		if costKnown {
 			out.Attrs[record.CostUSD] = cost
 		}
+	}
+	for _, st := range stages {
+		// 판정을 낸 단계만 개수를 갖는다. 판정 전에 실패한 실행에는 0도 적지 않는다.
+		if len(st.Verdicts) == 0 {
+			continue
+		}
+		count := func(g verify.Grade) int64 { return int64(st.Verdicts[string(g)]) }
+		byTest, bySource := count(verify.ConfirmedByTest), count(verify.ConfirmedBySource)
+		out.Attrs[verifiedByTest], out.Attrs[verifiedBySource] = byTest, bySource
+		out.Attrs[record.Verified] = byTest + bySource
+		out.Attrs[record.Unverified] = count(verify.Unverified)
+		out.Attrs[record.Refuted] = count(verify.RefutedByTest)
 	}
 	errs := append(requiredErrors(out.Attrs), out.Validate(external(r.InternalProviders, providers...)))
 	if err := errors.Join(errs...); err != nil {

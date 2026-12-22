@@ -15,7 +15,8 @@ import (
 
 const (
 	noSeverityRules = "version: 1\nrules: []\n"
-	goodReview      = "version: 1\nquestion:\n  confidence_below: 0.7\nduplicate:\n  similarity_at_least: 0.6\n" + goodFinder
+	goodReview      = "version: 1\nquestion:\n  confidence_below: 0.7\nduplicate:\n  similarity_at_least: 0.6\n" + goodFinder + goodVerifier
+	goodVerifier    = "verifier:\n  max_findings: 2\n  max_file_bytes: 10\n  max_output_tokens: 5\n  timeout_seconds: 900\n"
 	goodFinder      = "finder:\n  max_input_bytes: 1000\n  max_output_tokens: 100\n  timeout_seconds: 900\n"
 )
 
@@ -46,6 +47,10 @@ func TestLoadRejects(t *testing.T) {
 	duplicate := func(v string) string { return question("0.7") + "duplicate:\n  similarity_at_least: " + v + "\n" }
 	finder := func(input, output, timeout string) string {
 		return question("0.7") + "duplicate:\n  similarity_at_least: 0.6\nfinder:\n  max_input_bytes: " + input +
+			"\n  max_output_tokens: " + output + "\n  timeout_seconds: " + timeout + "\n"
+	}
+	verifier := func(findings, size, output, timeout string) string {
+		return review("0.7") + goodFinder + "verifier:\n  max_findings: " + findings + "\n  max_file_bytes: " + size +
 			"\n  max_output_tokens: " + output + "\n  timeout_seconds: " + timeout + "\n"
 	}
 	cases := []struct {
@@ -93,6 +98,13 @@ func TestLoadRejects(t *testing.T) {
 		{"finder_zero_output", noSeverityRules, finder("1", "0", "1"), "1 이상"},
 		{"finder_zero_timeout", noSeverityRules, finder("1", "1", "0"), "1 이상"},
 		{"finder_long_timeout", noSeverityRules, finder("1", "1", "901"), "900 이하"},
+		{"review_no_verifier", noSeverityRules, review("0.7") + goodFinder, "verifier의"},
+		{"verifier_missing_key", noSeverityRules, review("0.7") + goodFinder + "verifier: {max_findings: 1, max_file_bytes: 1, max_output_tokens: 1}\n", "모두 있어야"},
+		{"verifier_zero_findings", noSeverityRules, verifier("0", "1", "1", "1"), "1 이상"},
+		{"verifier_zero_bytes", noSeverityRules, verifier("1", "0", "1", "1"), "1 이상"},
+		{"verifier_zero_output", noSeverityRules, verifier("1", "1", "0", "1"), "1 이상"},
+		{"verifier_zero_timeout", noSeverityRules, verifier("1", "1", "1", "0"), "1 이상"},
+		{"verifier_long_timeout", noSeverityRules, verifier("1", "1", "1", "901"), "900 이하"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -152,5 +164,9 @@ func TestShippedRules(t *testing.T) {
 	}
 	if got, want := r.Finder(), (Finder{MaxInputBytes: 524288, MaxOutputTokens: 16000, TimeoutSeconds: 300}); got != want {
 		t.Errorf("finder = %+v, want %+v", got, want)
+	}
+	want := Verifier{MaxFindings: 20, MaxFileBytes: 262144, MaxOutputTokens: 4000, TimeoutSeconds: 480}
+	if got := r.Verifier(); got != want {
+		t.Errorf("verifier = %+v, want %+v", got, want)
 	}
 }
