@@ -14,15 +14,21 @@ import (
 const scoreUsage = `       reviewbot score merged --repository <owner/name> --pr <번호> --merge-sha <커밋>
                         [--findings <validate 결과> --review-sha <커밋>] [--comments <리뷰 댓글>]
                         [--repo <clone 경로>] [--out <파일>]
-       reviewbot score outdated --ref <머지한 브랜치> (나머지는 score merged와 같음)`
+       reviewbot score outdated --ref <머지한 브랜치> (나머지는 score merged와 같음)
+       reviewbot score followup --repository <owner/name> --pr <번호> --merge-sha <커밋> --ref <머지한 브랜치>
+                        --rules <폴더> [--before <커밋>] [--pulls <PR 목록>]
+                        [--findings <validate 결과> --review-sha <커밋>] [--repo <clone 경로>] [--out <파일>]`
 
 const (
 	maxResultBytes   = 4 << 20
 	maxCommentsBytes = 20 << 20
 )
 
-// runScore는 지적별 머지 전 반영(merged)이나 7일 Outdated(outdated)를 채점한다.
+// runScore는 지적별 머지 전 반영(merged)이나 7일 Outdated(outdated)를 채점하고, followup은 runFollowup으로 넘긴다.
 func runScore(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "followup" {
+		return runFollowup(args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || (args[0] != "merged" && args[0] != "outdated") {
 		say(stderr, usage)
 		return exitUsage

@@ -37,10 +37,10 @@
 | `model/` | 모델 호출 인터페이스, 실행 기록 형식, 테스트용 가짜. 제공자 어댑터는 계획 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span`·`record.Run` 생성과 파일 기록 | 있음 |
 | `verify/` | 검증 주장을 네 등급으로 판정 | 있음 |
-| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도 설정 | 있음 |
+| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도, 후속 변경의 수정 신호 설정 | 있음 |
 | `policy/` | 규칙 파일 읽기, 심각도·표현·중복 판정 | 있음 |
 | `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | `finder.md`, `verifier.md` 있음 |
-| `score/` | 반영·Outdated 계산. 놓침은 계획 | 있음 |
+| `score/` | 반영·Outdated 계산, 머지 뒤 14일 되돌림·후속 수정 후보 | 있음 |
 | `goldset/` | 정답 PR 세트 | 계획 |
 | `examples/caller.yml` | 호출 저장소용 진입 워크플로 예시 | 있음 |
 | `scripts/` | publish job의 PR 읽기, 워크플로 검사 | 있음 |
@@ -164,6 +164,7 @@ publish job의 `reviewbot plan --rules <폴더>`가 `rules/`를 읽어 적용한
 | 파일 | 값 |
 |---|---|
 | `rules/severity.yaml` | 경로 glob별 `max`·`min`. 위에서부터 처음 맞는 규칙 하나만 적용. `**`는 경로 조각 0개 이상 |
+| `rules/measure.yaml` | `followup.fix_titles`, `followup.fix_labels`. `score followup`이 읽는다. 규칙 판 계산에 넣지 않는다 |
 | `rules/review.yaml` | `question.confidence_below`. 확신이 이 값 미만이면 질문형(측정 전 임시값 0.7). `duplicate.similarity_at_least`. 본문 유사도가 이 값 이상이면 중복 후보(임시값 0.6). `finder`, `verifier`는 모델 호출 한도 |
 
 - 상한·하한을 적용한 값은 `severity`, 모델 원값은 `severity_raw`로 `result.json`에 함께 남는다
@@ -293,6 +294,32 @@ reviewbot score outdated --ref origin/main <위와 같은 인자>
 - 다른 파일로 옮긴 코드, 일부만 옮긴 범위는 바뀐 것으로 센다
 - `--ref`는 머지 7일 뒤까지 fetch한 상태여야 한다. 명령은 이를 확인하지 못한다
 
+### 머지 뒤 14일 되돌림·후속 수정
+
+`reviewbot score followup`은 PR이 넣은 줄을 머지 커밋부터 따라가며 14일 안의 되돌림·후속 수정을 놓침 후보(`revert_or_fix_within_14d`)로 남긴다. `value`는 후보이고 확정은 사람 라벨이 한다. 계약은 [docs/design/v0.2.md](docs/design/v0.2.md)의 #11 절이다.
+
+```sh
+gh api --paginate --slurp "repos/<owner>/<name>/pulls?state=closed&base=<브랜치>&sort=updated&direction=desc&per_page=100" > pulls.json
+
+# 머지 14일 뒤
+reviewbot score followup --repository <owner/name> --pr <번호> --merge-sha <커밋> --ref origin/main \
+  --rules rules --pulls pulls.json [--before <커밋>] [--findings <validate 결과> --review-sha <커밋>] \
+  [--repo <clone 경로>] [--out <파일>]
+```
+
+| `kind` | 조건 | `value`를 `true`로 만듦 |
+|---|---|---|
+| `revert` | 이 PR을 되돌린다는 표시(`reverts commit <이 PR의 커밋>`, `Reverts <owner/name>#<번호>`, `Revert "<제목>"`)가 있고 PR이 바꾼 파일을 바꿈 | 예 |
+| `fix` | PR이 넣은 줄을 바꿨고 PR 제목(없으면 커밋 제목)이나 라벨에 수정 신호가 있음 | 예 |
+| `same_lines` | PR이 넣은 줄을 바꿨고 수정 신호가 없음 | 아니요 |
+
+- `--pulls`: 커밋 메시지를 비우고 squash하는 저장소는 `Reverts`가 PR 본문에만 남아 필요하다
+- `--before`: rebase 머지한 PR은 머지 직전 커밋을 준다. 기본값은 머지 커밋의 첫째 부모
+- 후보의 `lines`는 머지 커밋 기준이다. `covered_by`는 그 줄에 단 봇 지적 id이고 지적 입력이 없으면 `null`이다. 머지 커밋으로 자리를 옮길 수 없는 지적은 빠진다
+- 판정 불가: `no_added_lines`(넣은 줄이 없음), `untracked`(파일 삭제, 줄 옮김, 바이너리·링크 전환으로 끝까지 따라가지 못한 줄이 있고 `true` 후보가 없음). 놓친 줄은 `lost`에 남는다
+- 종료 코드: 0 채점 끝, 1 입력 해석 불가·14일 창이 안 끝남·머지 커밋이 `--ref`의 first-parent 이력에 없음·`--before`가 조상이 아님·git 실패, 2 사용법·파일 입출력(`measure.yaml` 없음 포함)
+- 한계: 다른 파일에서 고친 수정, 줄을 바꾸지 않은 회피 수정은 찾지 못한다
+
 ## 검증
 
 ```sh
@@ -325,8 +352,12 @@ bash scripts/lint-workflows.sh
 - 못 함: 리뷰 게시 API가 `review.json`을 받는지. 쓰기 요청을 보내지 않음
 - 못 함: 실제 PR의 리뷰 댓글과 squash 머지에 `score` 실행
 - 못 함: 머지 7일 뒤 예약 실행, 결과의 온톨로지 반영
+- 확인: `score followup`의 단위 테스트. 고정 git 저장소로 revert·같은 줄 수정·다른 줄 수정 구분, 14일 창 경계
+- 확인: 이 저장소의 병합 PR 12건에 `FollowUps` 실행(시각만 창 뒤로 둠). squash 이력에서 오류 없이 끝남
+- 못 함: 14일이 실제로 지난 PR에 `score followup` 실행, 머지 14일 뒤 예약 실행
+- 못 함: 수정 신호가 실제 fix PR을 잡는 비율. rebase 머지 저장소의 PR 목록 `merge_commit_sha` 대응
 - 못 함: 실제 모델 출력이 이 형식과 얼마나 맞는지(`bad_json`·`missing_field` 비율)
 - 못 함: GitHub가 `＠`를 멘션으로 처리하지 않는지, `&lt;`·`&amp;#64;`가 화면에 어떻게 보이는지. 테스트 저장소 PR 댓글로 확인해야 한다
 - 못 함: GitHub PR `.diff`와 `git diff` 출력의 차이(이름 바꿈 표기, 바이너리 줄). 테스트 데이터는 `git diff` 기준이다
 - `severity` 네 단계와 `category` 형식은 `bot-record`에 정의가 없어 이 저장소에서 정했다. 집계 전에 바꾸려면 지금 정해야 한다
-- 모델 제공자 어댑터, 놓침 계산은 구현 전이다
+- 모델 제공자 어댑터는 구현 전이다. 놓침은 후보 탐지까지만 있고 사람 라벨과 집계는 없다
