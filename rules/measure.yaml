@@ -9,3 +9,9 @@ sample: # 사람이 라벨을 다는 표본
   seed: 1
   percent: 30
   min_per_rule: 5
+propose: # 개선안을 내는 문턱
+  min_labels: 10
+  min_outcomes: 20
+  precision_below: 0.65
+  outdated_below: 0.25
+  overrated_at_least: 0.3

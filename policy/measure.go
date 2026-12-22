@@ -14,6 +14,7 @@ const measureFile = "measure.yaml"
 type Measure struct {
 	Followup Followup
 	Sample   Sample
+	Propose  Propose
 }
 
 // Followup은 머지 뒤 후속 변경을 수정으로 보는 신호다.
@@ -50,13 +51,46 @@ func (d *SampleDoc) Sample() (Sample, error) {
 	return Sample{Seed: *d.Seed, Percent: *d.Percent, MinPerRule: *d.MinPerRule}, nil
 }
 
+// Propose는 개선안을 낼 문턱이다. 분모가 모자라면 판정하지 않는다.
+type Propose struct {
+	MinLabels, MinOutcomes                          int     // 1 이상
+	PrecisionBelow, OutdatedBelow, OverratedAtLeast float64 // 0 초과 1 이하
+}
+
+type proposeDoc struct {
+	MinLabels        *int     `yaml:"min_labels"`
+	MinOutcomes      *int     `yaml:"min_outcomes"`
+	PrecisionBelow   *float64 `yaml:"precision_below"`
+	OutdatedBelow    *float64 `yaml:"outdated_below"`
+	OverratedAtLeast *float64 `yaml:"overrated_at_least"`
+}
+
+func (d *proposeDoc) propose() (Propose, error) {
+	if d == nil || d.MinLabels == nil || d.MinOutcomes == nil || d.PrecisionBelow == nil ||
+		d.OutdatedBelow == nil || d.OverratedAtLeast == nil {
+		return Propose{}, errors.New("propose의 min_labels, min_outcomes, precision_below, outdated_below, overrated_at_least가 모두 있어야 한다")
+	}
+	if *d.MinLabels < 1 || *d.MinOutcomes < 1 {
+		return Propose{}, errors.New("propose의 min_labels, min_outcomes는 1 이상이어야 한다")
+	}
+	for _, v := range []float64{*d.PrecisionBelow, *d.OutdatedBelow, *d.OverratedAtLeast} {
+		// NaN도 걸러지도록 범위 안인 조건을 뒤집는다.
+		if !(v > 0 && v <= 1) {
+			return Propose{}, errors.New("propose의 문턱은 0 초과 1 이하여야 한다")
+		}
+	}
+	return Propose{MinLabels: *d.MinLabels, MinOutcomes: *d.MinOutcomes, PrecisionBelow: *d.PrecisionBelow,
+		OutdatedBelow: *d.OutdatedBelow, OverratedAtLeast: *d.OverratedAtLeast}, nil
+}
+
 type measureDoc struct {
 	Version  *int `yaml:"version"`
 	Followup *struct {
 		FixTitles []string `yaml:"fix_titles"`
 		FixLabels []string `yaml:"fix_labels"`
 	} `yaml:"followup"`
-	Sample *SampleDoc `yaml:"sample"`
+	Sample  *SampleDoc  `yaml:"sample"`
+	Propose *proposeDoc `yaml:"propose"`
 }
 
 // LoadMeasure는 dir의 measure.yaml을 읽는다. 오류의 모양은 Load와 같다.
@@ -88,7 +122,11 @@ func measure(doc measureDoc) (Measure, error) {
 	if err != nil {
 		return Measure{}, err
 	}
-	m := Measure{Followup: Followup{FixLabels: in.FixLabels}, Sample: sample}
+	propose, err := doc.Propose.propose()
+	if err != nil {
+		return Measure{}, err
+	}
+	m := Measure{Followup: Followup{FixLabels: in.FixLabels}, Sample: sample, Propose: propose}
 	for i, pattern := range in.FixTitles {
 		re, err := regexp.Compile(pattern)
 		if err != nil {
