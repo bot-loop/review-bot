@@ -21,3 +21,4 @@ jobs:
         with:
           version: v2.15.0
       - run: go test -race ./...
+      - run: bash scripts/lint-workflows.sh
