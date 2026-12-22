@@ -31,8 +31,8 @@
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
 | `.github/workflows/review.yml` | 재사용 리뷰 워크플로(분석 job, 게시 job 분리) | 계획 |
-| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI | 계획 |
-| `finding/` | 지적 형식과 검사 | 계획 |
+| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`만 | 있음 |
+| `finding/` | 지적 형식과 검사 | 있음 |
 | `rules/` | 심각도 상한, 질문형 문턱, 중복 규칙 설정 | 계획 |
 | `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | 계획 |
 | `score/` | 반영·Outdated·놓침 계산 | 계획 |
@@ -66,6 +66,61 @@
 - `bot-approval`: 쓰지 않는다. 변경은 PR 댓글과 이 저장소의 개선 PR뿐이고, 개선 PR 머지는 사람이 GitHub 리뷰로 한다
 - `bot-guard`: 지금은 쓰지 않는다. 댓글·개선 PR을 실행기로 옮기기로 결정하면 `post_comment`, `open_pr` 동작으로 쓴다
 
+## 검사기
+
+`reviewbot validate`는 모델이 낸 지적 JSON을 diff와 대조해 게시해도 되는 지적만 남긴다. 모델도 네트워크도 쓰지 않고 표준 라이브러리만 쓴다. 모델 출력은 신뢰할 수 없는 입력으로 본다.
+
+```sh
+reviewbot validate --diff <diff 파일> --findings <지적 JSON> [--out <결과 JSON>]
+```
+
+- diff: `git diff` 형식 unified diff. 새 쪽 경로(`+++ b/…`)로 대조한다. 따옴표로 감싼 경로(공백·비 ASCII 파일 이름)는 건너뛰고 그 파일의 지적은 `path_not_in_diff`로 버린다
+- 지적 JSON: `{"findings":[{…}]}`. 지적 하나의 필드는 `path`, `start_line`, `end_line`, `severity`, `category`, `confidence`, `body`, `evidence_lines`, `counterexample`(비어도 됨)이다. `id`·`severity_raw`는 받지 않는다(규칙 코드가 정한다)
+- 결과 JSON: `{"version":1,"accepted":[…],"rejected":[…]}`. 통과분은 무력화한 본문과 id를, 버린 지적은 입력 위치(`index`)와 걸린 이유 전부를 담는다. `--out`은 임시 파일에 쓴 뒤 rename한다
+
+| 종료 코드 | 경우 |
+|---|---|
+| 0 | 검사 끝. 버린 지적이 있어도 0 |
+| 1 | 입력 해석 불가: diff 형식 오류·잘린 hunk·`diff --git` 없음, 지적 파일 최상위가 `{"findings":[…]}`가 아님, 크기 초과(diff 20MiB, 지적 1MiB). 결과 파일을 만들지 않는다 |
+| 2 | 사용법: 하위 명령·필수 플래그 없음, 모르는 플래그, 파일 열기·출력 쓰기 실패 |
+
+이유 코드(지적 하나에 걸린 것을 모두 이 순서로 담는다):
+
+| 순서 | 코드 | 조건 |
+|---|---|---|
+| 1 | `bad_json` | 지적이 객체가 아니거나 모르는 필드·잘못된 타입이 있음. 나머지 검사는 하지 않음 |
+| 2 | `missing_field` | `path`·`start_line`·`end_line`·`severity`·`category`·`confidence`·`body` 중 하나가 없거나 빈 문자열 |
+| 3 | `bad_path` | 절대 경로, `..` 조각, `\`, 제어 문자 포함, 512바이트 초과 |
+| 4 | `bad_line_range` | `start_line < 1`, `end_line < start_line`, 범위 200줄 초과 |
+| 5 | `unknown_severity` | `critical`·`high`·`medium`·`low` 밖(대소문자 구분) |
+| 6 | `bad_category` | `^[a-z][a-z0-9_-]{0,31}$` 불일치 |
+| 7 | `bad_confidence` | 0 미만 또는 1 초과 |
+| 8 | `empty_evidence` | `evidence_lines`가 없거나 빈 배열 |
+| 9 | `bad_evidence` | 1 미만 줄 번호, 또는 서로 다른 값 20개 초과 |
+| 10 | `path_not_in_diff` | 새 쪽 경로에 없음(삭제 파일 포함) |
+| 11 | `no_hunk` | 파일은 있는데 hunk 없음(바이너리, 모드만 바뀜) |
+| 12 | `outside_hunk` | `[start_line, end_line]`이 한 hunk 안에 다 들어가지 않음(두 hunk에 걸쳐도 거부) |
+| 13 | `no_added_line` | 범위 안에 추가 줄이 없음(문맥 줄에만 단 지적) |
+| 14 | `body_too_long` | 무력화 뒤 본문 4000바이트 초과 또는 반례 2000바이트 초과(자르지 않고 버림) |
+| 15 | `empty_body` | 무력화·공백 제거 뒤 본문이 빔 |
+| 16 | `duplicate_id` | 앞에서 받아들인 지적과 id가 같음 |
+| 17 | `too_many` | 이미 100개를 받아들인 뒤 오는 지적 |
+
+- 10~13은 경로(3)와 줄 범위(4)가 멀쩡할 때만 본다. 11에 걸리면 12·13은, 12에 걸리면 13은 보지 않는다
+- 증거 줄이 diff 안에 있는지는 보지 않는다. 바뀌지 않은 코드가 근거일 수 있고, 그 확인은 검증 모델이 파일 전체로 한다
+- 심각도 상한(`severity`는 지금 `severity_raw`와 같다)과 기존 댓글과의 중복은 아직 없다
+
+본문·반례 무력화(`finding.Sanitize`, 코드 블록 안팎을 가리지 않는다):
+
+- `<`는 `&lt;`로 바꾼다. `<https://…>` 자동 링크와 HTML 태그가 글자로 남는다
+- 마크다운 이미지는 `[이미지 제거: alt]`로, 링크는 글자만 남기고, 참조 정의 줄은 지운다. `http://`·`https://`·`www.`로 시작하는 토큰은 `[링크 제거]`로 바꾼다
+- `]` 바로 뒤의 `(`·`[`·`:`는 전각 `］`로 바꾼다. 중첩·이스케이프·인용 안의 링크·참조 정의가 남지 않게 하려는 것이다. 코드의 `{ [key]: v }`도 `{ [key］: v }`로 보인다
+- `&#64;`·`&commat;` 같은 문자 참조는 `&`를 `&amp;`로 바꿔 글자 그대로 보이게 한다(`&lt;`·`&gt;`·`&amp;` 제외)
+- 모든 `@`는 전각 `＠`로 바꾼다. 코드의 데코레이터와 이메일도 바뀐다
+- 같은 입력에 두 번 돌려도 결과가 같다
+
+지적 id는 `sha256(path \n 시작 \n 끝 \n 정규화한 본문)`의 앞 16자다. 정규화는 소문자로 바꾸고 공백을 하나로 합치는 것까지다(유니코드 정규화는 하지 않는다).
+
 ## 검증
 
 ```sh
@@ -77,5 +132,9 @@ go test -race ./...
 
 ## 확인한 것과 못 한 것
 
-- 구현 코드가 없어(`doc.go`뿐) 확인한 동작이 없다
-- 리뷰 워크플로, CLI, 채점은 모두 구현 전이다
+- 확인: `finding`·`cmd/reviewbot`의 단위 테스트(`go test -race ./...`), `git diff`로 만든 diff에 CLI 실행, 이유 코드 17개를 하나씩 빼면 해당 테스트가 실패함, `Sanitize` 퍼징 2분
+- 못 함: 실제 모델 출력이 이 형식과 얼마나 맞는지(`bad_json`·`missing_field` 비율)
+- 못 함: GitHub가 `＠`를 멘션으로 처리하지 않는지, `&lt;`·`&amp;#64;`가 화면에 어떻게 보이는지. 테스트 저장소 PR 댓글로 확인해야 한다
+- 못 함: GitHub PR `.diff`와 `git diff` 출력의 차이(이름 바꿈 표기, 바이너리 줄). 테스트 데이터는 `git diff` 기준이다
+- `severity` 네 단계와 `category` 형식은 `bot-record`에 정의가 없어 이 저장소에서 정했다. 집계 전에 바꾸려면 지금 정해야 한다
+- 리뷰 워크플로, 채점은 구현 전이다

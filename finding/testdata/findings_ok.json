@@ -1,0 +1,25 @@
+{
+  "findings": [
+    {
+      "path": "app/main.go",
+      "start_line": 3,
+      "end_line": 3,
+      "severity": "medium",
+      "category": "correctness",
+      "confidence": 0.8,
+      "body": "line3를 바꾸면서 호출하는 쪽 확인이 빠졌을 수 있다.",
+      "evidence_lines": [3, 4],
+      "counterexample": ""
+    },
+    {
+      "path": "app/main.go",
+      "start_line": 9,
+      "end_line": 9,
+      "severity": "low",
+      "category": "style",
+      "confidence": 0.5,
+      "body": "hunk 밖 줄이라 버려진다.",
+      "evidence_lines": [9]
+    }
+  ]
+}
