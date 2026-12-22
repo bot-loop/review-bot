@@ -33,19 +33,20 @@
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
 | `.github/workflows/weekly.yml` | 주간 개선 PR 워크플로 | 있음. 기록이 없어 지금은 `no_records` |
 | `.github/workflows/review.yml` | 재사용 리뷰 워크플로(test·analyze·publish job 분리) | 있음. 연결한 모델 제공자가 없어 analyze job은 실패 |
-| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `score`, `collect`, `sample`, `labels`, `report`, `propose`, `eval` | 있음 |
+| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `score`, `collect`, `sample`, `labels`, `report`, `propose`, `eval`, `quiz generate`, `quiz score` | 있음 |
 | `finding/` | 지적 형식과 검사 | 있음 |
 | `model/` | 모델 호출 인터페이스, 실행 기록 형식, 테스트용 가짜. 제공자 어댑터는 계획 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span`·`record.Run` 생성과 파일 기록 | 있음 |
 | `verify/` | 검증 주장을 네 등급으로 판정 | 있음 |
-| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도, 후속 변경의 수정 신호, 라벨 표본 설정, 개선안 문턱 | 있음 |
+| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도, 후속 변경의 수정 신호, 라벨 표본 설정, 개선안 문턱, 이해 확인 문제의 문항 수와 호출 한도 | 있음 |
 | `policy/` | 규칙 파일 읽기, 심각도·표현·중복 판정 | 있음 |
-| `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | `finder.md`, `verifier.md` 있음 |
+| `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | `finder.md`, `verifier.md`, `quiz.md` 있음 |
 | `score/` | 반영·Outdated 계산, 머지 뒤 14일 되돌림·후속 수정 후보 | 있음 |
 | `weekly/` | ISO 주, 주간 기록 형식, 라벨 파일 검사, 라벨링 표본, 주간 보고 집계, 개선안 판정, 거절 기록 | 있음 |
 | `records/` | 주간 기록(`<주>.json`) | 폴더만 있음. `collect`가 만든다. 아직 기록 파일 없음 |
 | `labels/` | 사람이 단 지적 판정 라벨(`<주>.yaml`) | 있음. 아직 라벨 파일 없음 |
 | `eval/` | 정답 사례 읽기, 지적 대조, 짝 비교 | 있음 |
+| `quiz/` | 이해 확인 문제의 문항 검사, 댓글 본문, 답 채점 | 있음. 게시와 워크플로 연결은 없음 |
 | `goldset/` | 정답 PR 세트 | 형식 설명만 있음. 사례는 사람이 확정해 추가(#14) |
 | `examples/caller.yml` | 호출 저장소용 진입 워크플로 예시 | 있음 |
 | `scripts/` | publish job의 PR 읽기, 주간 기록용 PR 읽기, 개선 PR 열기, 워크플로 검사 | 있음 |
@@ -392,6 +393,26 @@ reviewbot eval --goldset goldset --config a.yaml --config b.yaml --runs 2 --out 
 - `bot.data_scope`는 `internal`로 남긴다. 고객 데이터를 정답 사례로 만들지 않는다
 - `bot.version`은 빌드의 커밋이고 빌드 정보에 없으면 `unknown`이다
 
+## 이해 확인 문제
+
+PR 작성자가 자기 변경을 이해했는지 보는 디버깅형 객관식 문제다. 머지와 관계없고 상태 체크를 만들지 않는다. 계약은 [v0.2.md](docs/design/v0.2.md)의 #16 절이다.
+
+```sh
+MODEL_API_KEY=<키> reviewbot quiz generate --context <폴더> --repo-dir <폴더> --provider <이름> --model <이름> \
+  --rules rules --prompt prompts/quiz.md --out <새 폴더> --run-out <run.json>
+
+gh api repos/<owner>/<name>/pulls/<번호> > pull.json
+gh api --paginate --slurp "repos/<owner>/<name>/issues/<번호>/comments?per_page=100" > comments.json
+reviewbot quiz score --quiz <quiz.json> --pull pull.json --comments comments.json [--out <파일>]
+```
+
+- `generate`: 모델에는 diff만 준다. 근거 줄이 head 커밋의 파일과 글자가 다르거나 diff 밖 파일이면 그 문항을 버린다. 최대 5문항(`rules/quiz.yaml`)
+- 결과는 `quiz.json`(버린 이유별 개수 포함)과, 남은 문항이 있을 때 댓글 본문 `quiz.md`다. 정답과 근거 줄은 `<details>` 안에만 있다
+- `quiz.json`은 정답을 담는다. artifact로 올리면 읽기 권한자가 볼 수 있다
+- `score`: `github-actions[bot]`이 단 퀴즈 댓글 뒤에 PR 작성자가 처음 쓴 `/quiz 1C 2A` 댓글만 `quiz_attempted`, `quiz_correct`로 채점한다. 고친 답은 정답으로 세지 않는다
+- `<details>`를 펼쳤는지는 GitHub에서 잴 수 없다. 답을 보기 전에 풀었는지 알 수 없어 정답률은 상한값으로 읽는다
+- 종료 코드: `generate`는 0 완료, 1 입력 해석 불가·모델 실패, 2 사용법·파일 입출력(`quiz.yaml` 없음, 이미 있는 `--out` 포함). `score`는 0 완료(틀린 답 포함), 1 입력 해석 불가, 2 사용법·파일 입출력
+
 ## 검증
 
 ```sh
@@ -450,3 +471,7 @@ bash scripts/lint-workflows.sh
 - 못 함: `weekly` 워크플로의 GitHub 실행, `open-proposal.sh`의 실제 GitHub 실행, 실제 개선 PR. 라벨이 쌓이고(#4, #9) 저장소 설정을 켜야 함
 - 못 함: 개선안 문턱이 맞는지. 근거 글의 값이고 대상 코드가 다름
 - 못 함: 여러 분류가 한꺼번에 제안돼 본문이 GitHub PR 본문 한도를 넘는 경우. 넘으면 PR 생성이 실패하고 브랜치를 지움
+- 확인: `quiz`·`reviewbot quiz`의 단위 테스트(손으로 쓴 응답과 가짜 클라이언트, 지어낸 댓글), 안전장치를 하나씩 빼면 해당 테스트가 실패함
+- 못 함: 실제 모델이 낸 문항의 정답이 맞는지. 규칙 코드는 근거 줄이 있는지만 보고 코드를 실행하지 않는다
+- 못 함: 테스트 저장소 PR의 퀴즈 댓글 게시와 실제 답 댓글의 채점(#4, #20, #21 뒤). 게시 계정이 `github-actions[bot]`이 아니게 되면 채점의 계정 상수를 함께 바꾼다
+- 못 함: 퀴즈 호출의 `record.Span`·`record.Run` 기록. 워크플로에 연결할 때 더한다
