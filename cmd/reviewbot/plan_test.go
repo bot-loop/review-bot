@@ -30,6 +30,8 @@ type planCase struct {
 	changedFiles                 int // 음수면 files 수
 	files                        []apiFile
 	reviews                      []apiReview
+	comments                     []apiComment
+	rawComments                  *string // nil이 아니면 comments.json 내용. 빈 값이면 파일을 만들지 않는다
 	diff                         *string
 	findings                     []map[string]any
 	meta                         contextMeta
@@ -42,7 +44,7 @@ type planCase struct {
 // 테스트용 규칙. 심각도 규칙 없음, 문턱 0.7.
 const (
 	testSeverityRules = "version: 1\nrules: []\n"
-	testReviewRules   = "version: 1\nquestion:\n  confidence_below: 0.7\n"
+	testReviewRules   = "version: 1\nquestion:\n  confidence_below: 0.7\nduplicate:\n  similarity_at_least: 0.6\n"
 )
 
 func modelFinding(start, end int, severity string, confidence float64, body string) map[string]any {
@@ -93,6 +95,12 @@ func (c *planCase) run(t *testing.T) planRun {
 	})
 	put("files.json", [][]apiFile{c.files})
 	put("reviews.json", [][]apiReview{c.reviews})
+	switch {
+	case c.rawComments == nil:
+		put("comments.json", [][]apiComment{c.comments})
+	case *c.rawComments != "":
+		writeFile(t, prDir, "comments.json", *c.rawComments)
+	}
 	if c.diff != nil {
 		writeFile(t, prDir, "pr.diff", *c.diff)
 	}
@@ -578,6 +586,7 @@ func TestRuleChangePREndToEnd(t *testing.T) {
 	writeFile(t, prDir, "pull.json", `{"state":"open","head":{"sha":"`+head+`"},"base":{"ref":"main"},"changed_files":2}`)
 	writeFile(t, prDir, "files.json", `[[{"filename":"AGENTS.md"},{"filename":"x.go"}]]`)
 	writeFile(t, prDir, "reviews.json", `[[]]`)
+	writeFile(t, prDir, "comments.json", `[[]]`)
 	writeFile(t, prDir, "pr.diff", string(diff))
 	sum := sha256.Sum256(data)
 	out := filepath.Join(t.TempDir(), "plan")

@@ -34,8 +34,8 @@
 | `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `plan`, `score` | 있음 |
 | `finding/` | 지적 형식과 검사 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성과 파일 기록 | 있음 |
-| `rules/` | 심각도 상한·하한, 질문형 문턱 설정. 중복 규칙은 계획 | 있음 |
-| `policy/` | 규칙 파일 읽기, 심각도·표현 판정 | 있음 |
+| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도 설정 | 있음 |
+| `policy/` | 규칙 파일 읽기, 심각도·표현·중복 판정 | 있음 |
 | `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | 계획 |
 | `score/` | 반영·Outdated 계산. 놓침은 계획 | 있음 |
 | `goldset/` | 정답 PR 세트 | 계획 |
@@ -137,7 +137,7 @@ reviewbot validate --diff <diff 파일> --findings <지적 JSON> [--out <결과 
 
 - 10~13은 경로(3)와 줄 범위(4)가 멀쩡할 때만 본다. 11에 걸리면 12·13은, 12에 걸리면 13은 보지 않는다
 - 증거 줄이 diff 안에 있는지는 보지 않는다. 바뀌지 않은 코드가 근거일 수 있고, 그 확인은 검증 모델이 파일 전체로 한다
-- `validate`의 `severity`는 `severity_raw`와 같다. 심각도 상한·하한은 `plan`에서 적용한다. 기존 댓글과의 중복 제거는 아직 없다
+- `validate`의 `severity`는 `severity_raw`와 같다. 심각도 상한·하한과 기존 댓글과의 중복 제거는 `plan`에서 적용한다
 
 본문·반례 무력화(`finding.Sanitize`, 코드 블록 안팎을 가리지 않는다):
 
@@ -157,10 +157,13 @@ publish job의 `reviewbot plan --rules <폴더>`가 `rules/`를 읽어 적용한
 | 파일 | 값 |
 |---|---|
 | `rules/severity.yaml` | 경로 glob별 `max`·`min`. 위에서부터 처음 맞는 규칙 하나만 적용. `**`는 경로 조각 0개 이상 |
-| `rules/review.yaml` | `question.confidence_below`. 확신이 이 값 미만이면 질문형(측정 전 임시값 0.7) |
+| `rules/review.yaml` | `question.confidence_below`. 확신이 이 값 미만이면 질문형(측정 전 임시값 0.7). `duplicate.similarity_at_least`. 본문 유사도가 이 값 이상이면 중복 후보(임시값 0.6) |
 
 - 상한·하한을 적용한 값은 `severity`, 모델 원값은 `severity_raw`로 `result.json`에 함께 남는다
 - 질문형은 버리지 않고 게시한다. 댓글에 심각도를 적지 않고, 지적 뒤에 놓는다
+- 중복: 경로가 같고 줄 범위가 한 줄 이상 겹치고 본문 유사도(토큰 집합의 Jaccard)가 문턱 이상이면 게시하지 않고 `result.json`의 `withheld`에 `duplicate`로 남긴다
+- 비교 대상은 이 PR의 기존 봇 댓글과 같은 실행에서 앞서 남긴 지적이다. 줄이 바뀐 댓글(`line`이 null), 답글, 이번 head에 단 댓글, 사람이 고쳐 본문 표식이 깨진 댓글은 뺀다
+- 조사나 어미가 바뀐 한국어 문장은 토큰이 달라져 잡지 못한다. 거의 같은 문장만 잡는다
 - 규칙 파일이 없으면 종료 코드 2, 모르는 키·빠진 키·잘못된 값은 1. 출력 폴더를 만들지 않는다
 
 ## 실행 기록
@@ -249,7 +252,9 @@ bash scripts/lint-workflows.sh
 
 ## 확인한 것과 못 한 것
 
-- 확인: `policy`의 단위 테스트(규칙 파일 형식 오류, glob, 상한·하한·문턱 경계)
+- 확인: `policy`의 단위 테스트(규칙 파일 형식 오류, glob, 상한·하한·문턱 경계, 중복의 경로·줄 겹침·유사도 경계)
+- 확인: 가짜 `gh`로 `fetch-pr.sh`의 호출 순서, 닫힌 PR에 실제 `gh`로 `fetch-pr.sh` 실행
+- 못 함: 유사도 0.6이 맞는지. 실제 PR의 봇 댓글로 중복이 걸러지는지(#9)
 - 못 함: 문턱 0.7과 상한 값이 맞는지. 지적 라벨이 쌓인 뒤 측정하고 사람이 조정
 - 못 함: 본문의 코드 블록이 닫히지 않았을 때 GitHub 화면에서 「근거 줄」이 어떻게 보이는지
 - 확인: `finding`·`cmd/reviewbot`의 단위 테스트(`go test -race ./...`), `git diff`로 만든 diff에 CLI 실행, 이유 코드 17개를 하나씩 빼면 해당 테스트가 실패함, `Sanitize` 퍼징 2분

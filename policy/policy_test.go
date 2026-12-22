@@ -15,7 +15,7 @@ import (
 
 const (
 	noSeverityRules = "version: 1\nrules: []\n"
-	goodReview      = "version: 1\nquestion:\n  confidence_below: 0.7\n"
+	goodReview      = "version: 1\nquestion:\n  confidence_below: 0.7\nduplicate:\n  similarity_at_least: 0.6\n"
 )
 
 func rulesDir(t *testing.T, severity, review string) string {
@@ -40,7 +40,9 @@ func load(t *testing.T, severity, review string) Rules {
 
 func TestLoadRejects(t *testing.T) {
 	rule := func(body string) string { return "version: 1\nrules:\n  - " + body + "\n" }
-	review := func(v string) string { return "version: 1\nquestion:\n  confidence_below: " + v + "\n" }
+	question := func(v string) string { return "version: 1\nquestion:\n  confidence_below: " + v + "\n" }
+	review := func(v string) string { return question(v) + "duplicate:\n  similarity_at_least: 0.6\n" }
+	duplicate := func(v string) string { return question("0.7") + "duplicate:\n  similarity_at_least: " + v + "\n" }
 	cases := []struct {
 		name, severity, review, want string
 	}{
@@ -74,6 +76,12 @@ func TestLoadRejects(t *testing.T) {
 		{"threshold_above_one", noSeverityRules, review("1.1"), "0~1"},
 		{"threshold_nan", noSeverityRules, review(".nan"), "0~1"},
 		{"threshold_type", noSeverityRules, review("high"), reviewFile},
+		{"review_no_duplicate", noSeverityRules, question("0.7"), "similarity_at_least"},
+		{"review_no_similarity", noSeverityRules, question("0.7") + "duplicate: {}\n", "similarity_at_least"},
+		{"similarity_zero", noSeverityRules, duplicate("0"), "1 이하"},
+		{"similarity_negative", noSeverityRules, duplicate("-0.1"), "1 이하"},
+		{"similarity_above_one", noSeverityRules, duplicate("1.1"), "1 이하"},
+		{"similarity_nan", noSeverityRules, duplicate(".nan"), "1 이하"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -10,4 +10,5 @@ if ! gh api -H 'Accept: application/vnd.github.diff' "repos/$repo/pulls/$pr" \
 fi
 gh api --paginate --slurp "repos/$repo/pulls/$pr/files?per_page=100" > "$out/files.json"
 gh api --paginate --slurp "repos/$repo/pulls/$pr/reviews?per_page=100" > "$out/reviews.json"
+gh api --paginate --slurp "repos/$repo/pulls/$pr/comments?per_page=100" > "$out/comments.json"
 gh api "repos/$repo/pulls/$pr" > "$out/pull.json"

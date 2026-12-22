@@ -1,4 +1,4 @@
-// Package policy는 rules/의 규칙 파일을 읽어 지적의 심각도와 표현을 정한다. 판정 함수는 순수 함수다.
+// Package policy는 rules/의 규칙 파일을 읽어 지적의 심각도, 표현, 중복을 정한다. 판정 함수는 순수 함수다.
 package policy
 
 import (
@@ -23,9 +23,10 @@ const (
 
 // Rules는 검사를 통과한 규칙 한 벌이다. Load로만 만든다.
 type Rules struct {
-	version         string
-	severity        []severityRule
-	confidenceBelow float64
+	version           string
+	severity          []severityRule
+	confidenceBelow   float64
+	similarityAtLeast float64
 }
 
 type severityRule struct {
@@ -48,6 +49,9 @@ type reviewDoc struct {
 	Question *struct {
 		ConfidenceBelow *float64 `yaml:"confidence_below"`
 	} `yaml:"question"`
+	Duplicate *struct {
+		SimilarityAtLeast *float64 `yaml:"similarity_at_least"`
+	} `yaml:"duplicate"`
 }
 
 // Load는 dir의 severity.yaml과 review.yaml을 읽는다. 읽기 실패는 *fs.PathError를 감싸고,
@@ -70,6 +74,9 @@ func Load(dir string) (Rules, error) {
 		return none, fmt.Errorf("%s: %w", severityFile, err)
 	}
 	if r.confidenceBelow, err = confidenceBelow(rev); err != nil {
+		return none, fmt.Errorf("%s: %w", reviewFile, err)
+	}
+	if r.similarityAtLeast, err = similarityAtLeast(rev); err != nil {
 		return none, fmt.Errorf("%s: %w", reviewFile, err)
 	}
 	sum := sha256.Sum256([]byte(string(sevData) + "\x00" + string(revData)))
@@ -156,6 +163,19 @@ func confidenceBelow(doc reviewDoc) (float64, error) {
 	v := *doc.Question.ConfidenceBelow
 	if !(v >= 0 && v <= 1) {
 		return 0, errors.New("question.confidence_below는 0~1이어야 한다")
+	}
+	return v, nil
+}
+
+// similarityAtLeast는 checkVersion을 지난 문서에서 중복 문턱을 읽는다.
+func similarityAtLeast(doc reviewDoc) (float64, error) {
+	if doc.Duplicate == nil || doc.Duplicate.SimilarityAtLeast == nil {
+		return 0, errors.New("duplicate.similarity_at_least가 없다")
+	}
+	// 0이면 줄만 겹쳐도 중복이 된다. !(0 < v <= 1) 꼴이라 NaN도 걸린다.
+	v := *doc.Duplicate.SimilarityAtLeast
+	if !(v > 0 && v <= 1) {
+		return 0, errors.New("duplicate.similarity_at_least는 0보다 크고 1 이하여야 한다")
 	}
 	return v, nil
 }
