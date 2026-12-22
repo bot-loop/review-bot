@@ -183,7 +183,8 @@ func TestSameFunctionScoresBotAndHuman(t *testing.T) {
 	 {"id":6,"user":{"type":"User"},"path":"modified.txt","side":"RIGHT","original_commit_id":%[1]q,"original_line":null},
 	 {"id":7,"user":{"type":"User"},"path":"modified.txt","side":"RIGHT","original_commit_id":"0123456789012345678901234567890123456789","original_line":6},
 	 {"id":8,"user":{"type":"User"},"path":"modified.txt","side":"RIGHT","original_commit_id":"--help","original_line":6},
-	 {"id":9,"user":{"type":"User"},"path":"nope.txt","side":"RIGHT","original_commit_id":%[1]q,"original_line":1}
+	 {"id":9,"user":{"type":"User"},"path":"nope.txt","side":"RIGHT","original_commit_id":%[1]q,"original_line":1},
+	 {"id":10,"subject_type":"file","user":{"type":"User"},"path":"modified.txt","side":"RIGHT","line":1,"original_line":1,"original_position":1,"original_commit_id":%[1]q}
 	]`, review)
 	human, err := HumanItems(strings.NewReader(comments))
 	if err != nil {
@@ -213,6 +214,7 @@ func TestSameFunctionScoresBotAndHuman(t *testing.T) {
 		{"comment-7", Human, undecidable(ReasonCommitMissing)},
 		{"comment-8", Human, undecidable(ReasonCommitMissing)},
 		{"comment-9", Human, undecidable(ReasonNotInCommit)},
+		{"comment-10", Human, undecidable(ReasonNoLine)},
 	}
 	if len(rep.Scores) != len(wants) {
 		t.Fatalf("scores = %d, want %d: %+v", len(rep.Scores), len(wants), rep.Scores)
@@ -224,11 +226,15 @@ func TestSameFunctionScoresBotAndHuman(t *testing.T) {
 		}
 		assertScore(t, rec, AppliedBeforeMerge, w.want)
 	}
+	// 파일 단위 댓글의 original_line 1은 지적 줄이 아니다.
+	if rec := rep.Scores[len(rep.Scores)-1]; rec.StartLine != 0 || rec.EndLine != 0 {
+		t.Errorf("파일 단위 댓글에 줄 범위가 남았다: %+v", rec)
+	}
 	got, err := json.Marshal(rep.Summary)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const sum = `{"bot":{"true":1,"false":1,"undecidable":1,"rate":0.5},"human":{"true":1,"false":1,"undecidable":5,"rate":0.5}}`
+	const sum = `{"bot":{"true":1,"false":1,"undecidable":1,"rate":0.5},"human":{"true":1,"false":1,"undecidable":6,"rate":0.5}}`
 	if string(got) != sum {
 		t.Errorf("summary = %s", got)
 	}

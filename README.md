@@ -166,7 +166,7 @@ reviewbot score outdated --ref origin/main <위와 같은 인자>
 | `outdated` | `outdated_7d` | 머지 커밋 → `--ref` first-parent 이력에서 머지 7일 안의 마지막 커밋 |
 
 - 입력: `--findings`(`--review-sha`와 함께), `--comments` 중 하나 이상
-- 사람 댓글: `original_commit_id`, `original_line`, `original_start_line`을 쓴다. 답글과 봇 계정 댓글은 뺀다. 작성자 이름은 읽지 않는다
+- 사람 댓글: `original_commit_id`, `original_line`, `original_start_line`을 쓴다. `subject_type`이 `file`인 파일 단위 댓글은 줄 번호가 와도 `no_line`이다. 답글과 봇 계정 댓글은 뺀다. 작성자 이름은 읽지 않는다
 - 결과: `scores`의 한 줄이 `name`, `finding_id`, `author`(`bot`·`human`), `value`(`true`·`false`·`null`), `undecidable`(이유)과 위치를 담는다. `name`은 `bot-record`의 Score 이름이자 온톨로지 Finding 속성 이름이다
 - 합계: `summary`에 작성 주체별 `true`·`false`·`undecidable` 개수와 `rate`(`true / (true + false)`, 판정이 없으면 `null`)
 - 바뀜: 범위 안 줄의 수정·삭제, 범위 안쪽에 끼워 넣은 줄. 범위 바로 앞뒤에 끼워 넣은 줄은 아니다

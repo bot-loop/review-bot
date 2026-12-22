@@ -58,6 +58,7 @@ type reviewComment struct {
 		Type string `json:"type"`
 	} `json:"user"`
 	Path              string `json:"path"`
+	SubjectType       string `json:"subject_type"`
 	Side              string `json:"side"`
 	StartSide         string `json:"start_side"`
 	OriginalCommitID  string `json:"original_commit_id"`
@@ -94,6 +95,9 @@ func HumanItems(r io.Reader) ([]Item, error) {
 				it.StartLine = it.EndLine
 			}
 			switch {
+			case c.SubjectType == "file":
+				// API는 파일 단위 댓글에도 original_line 1을 준다.
+				it.StartLine, it.EndLine, it.Skip = 0, 0, ReasonNoLine
 			case c.Side == "LEFT" || c.StartSide == "LEFT":
 				it.Skip = ReasonOldSide
 			case c.OriginalLine == 0:
