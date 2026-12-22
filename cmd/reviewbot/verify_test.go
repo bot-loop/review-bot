@@ -400,6 +400,24 @@ func TestVerifyFailureNeverPublishesStatement(t *testing.T) {
 	}
 }
 
+// TestVerifyLargeCounterexamplesReachPlan은 이슈 완료 조건이다. 모델이 큰 반례를 내도 verdicts.json이
+// 분석 artifact의 항목 한도를 넘지 않아 plan이 지적을 게시한다.
+func TestVerifyLargeCounterexamplesReachPlan(t *testing.T) {
+	const count = 20 // 저장소 규칙의 max_findings
+	c := newVerifyCase(t)
+	c.findings = nil
+	for i := range count {
+		c.findings = append(c.findings, verifyFinding(fmt.Sprintf("지적 %d", i), "high"))
+	}
+	c.reply = answer(`{"evidence":[{"line":4,"quote":"if err != nil {"}],"counterexample":"` +
+		strings.Repeat("<", 32000) + `","test":null,"claim":"contradicts"}`)
+	got := c.verify(t)
+	got.expectVerdicts(t, slices.Repeat([]string{"unverified:source_refutation"}, count)...)
+	if rv, judged := c.plan(t, got); len(rv.Comments) != count || len(judged.Accepted) != count {
+		t.Errorf("댓글 %d개, 지적 %d건", len(rv.Comments), len(judged.Accepted))
+	}
+}
+
 // everyoneRules는 저장소의 규칙에서 표시 대상만 everyone으로 바꾼 복사본이다. 게시 본문을 보려는 것이다.
 func everyoneRules(t *testing.T) string {
 	t.Helper()

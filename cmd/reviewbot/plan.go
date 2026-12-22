@@ -36,8 +36,6 @@ const (
 	questionLead = "확신이 낮은 지적입니다. 아래 내용이 이 변경에 해당하나요?"
 	// 미검증 질문의 첫 줄. 확신이 낮아도 이 문구를 쓴다.
 	unverifiedLead = "근거를 확인하지 못한 지적입니다. 아래 내용이 이 변경에 해당하나요?"
-	// finding.Validate가 반례에 거는 한도와 같다.
-	maxCounterexampleBytes = 2000
 )
 
 // 게시 행동.
@@ -45,6 +43,8 @@ const (
 	actionNone        = "none"
 	actionHumanReview = "human_review"
 	actionFindings    = "findings"
+	// 표시할 지적은 없지만 테스트로 반증해 뺀 지적이 있다. 꾸민 테스트 로그로 지적을 숨긴 것이 드러나게 개수만 표시한다.
+	actionRefutedOnly = "refuted_only"
 )
 
 // 판정 이유.
@@ -56,6 +56,7 @@ const (
 	reasonDiffUnavailable = "diff_unavailable"
 	reasonNoAnalysis      = "no_analysis"
 	reasonNoFindings      = "no_findings"
+	reasonRefuted         = policy.ReasonRefutedByTest
 	reasonOK              = "ok"
 )
 
@@ -189,7 +190,7 @@ func runPlan(args []string, stderr io.Writer) int {
 	if res.Result {
 		docs["result.json"] = judged
 	}
-	if res.Action == actionFindings && res.Audience == policy.AudienceAuthor {
+	if (res.Action == actionFindings || res.Action == actionRefutedOnly) && res.Audience == policy.AudienceAuthor {
 		files["author.md"] = []byte(authorSummary(judged.Accepted, countLine(res), a.pr))
 	}
 	for name, v := range docs {
@@ -304,16 +305,20 @@ func decide(a planArgs) (res planResult, rv review, judged findingResult, code i
 		Version: 1, ReviewSHA: a.head, RuleVersion: a.rules.Version(),
 		Accepted: items, Withheld: withheld, Rejected: result.Rejected,
 	}
-	if len(items) == 0 {
+	switch {
+	case len(items) > 0:
+		res.Action, res.Reason = actionFindings, reasonOK
+	case len(refuted) > 0:
+		res.Action, res.Reason = actionRefutedOnly, reasonRefuted
+	default:
 		res.Reason = reasonNoFindings
 		return res, rv, judged, exitOK, nil
 	}
-	res.Action, res.Reason = actionFindings, reasonOK
-	// 작성자용 표시는 PR에 아무것도 남기지 않는다. 지적은 author.md로만 나간다.
+	// 작성자용 표시는 PR에 아무것도 남기지 않는다. 지적과 개수는 author.md로만 나간다.
 	if res.Audience == policy.AudienceAuthor {
 		return res, rv, judged, exitOK, nil
 	}
-	rv.Body = marker(actionFindings, a.head) + "\n" + countLine(res)
+	rv.Body = marker(res.Action, a.head) + "\n" + countLine(res)
 	rv.Comments = comments(items)
 	markPosted(&res, reviews, marker(res.Action, a.head))
 	return res, rv, judged, exitOK, nil
@@ -353,7 +358,7 @@ func grade(r policy.Rules, found []finding.Finding, verdicts map[string]verify.V
 		}
 		it := r.Apply(f).Graded(v.Grade, reason)
 		if v.Grade == verify.Unverified || v.Grade == verify.RefutedByTest {
-			if c, _ := finding.Sanitize(v.Counterexample); c != "" && len(c) <= maxCounterexampleBytes {
+			if c, _ := finding.Sanitize(v.Counterexample); c != "" && len(c) <= verify.MaxCounterexampleBytes {
 				it.Counterexample = c
 			}
 		}
