@@ -1,0 +1,436 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	stdexec "os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bot-loop/review-bot/score"
+	"github.com/bot-loop/review-bot/score/scoretest"
+	"github.com/bot-loop/review-bot/weekly"
+)
+
+// 2026-W02(1월 5일~11일)의 목요일에 머지한 PR이다.
+var (
+	collectMergedAt = time.Date(2026, 1, 8, 12, 0, 0, 0, time.UTC)
+	collectNow      = collectMergedAt.AddDate(0, 0, 30)
+	collectWeek     = weekly.Week{Year: 2026, Num: 2}
+)
+
+const collectFindingID = "00000000000000aa"
+
+type collectCase struct {
+	t                  *testing.T
+	repo               *scoretest.Repo
+	review, merge, fix string
+	in, out            string
+}
+
+// newCollectCase는 리뷰한 커밋의 둘째 줄을 고쳐 머지하고, 하루 뒤 그 줄을 다시 고친 저장소와
+// fetch-week.sh의 출력 폴더를 만든다.
+func newCollectCase(t *testing.T) *collectCase {
+	t.Helper()
+	r := scoretest.New(t)
+	at := collectMergedAt
+	r.Commit(at.AddDate(0, 0, -3), map[string]*string{"a.go": scoretest.Text("one")})
+	r.Git(at, "checkout", "--quiet", "-b", "pr")
+	review := r.Commit(at.AddDate(0, 0, -2), map[string]*string{"a.go": scoretest.Text("one", "bad")})
+	r.Git(at, "checkout", "--quiet", "main")
+	merge := r.CommitMessage(at, "add two (#7)", map[string]*string{"a.go": scoretest.Text("one", "two")})
+	fix := r.CommitMessage(at.AddDate(0, 0, 1), "fix: two", map[string]*string{"a.go": scoretest.Text("one", "fixed")})
+
+	root := t.TempDir()
+	c := &collectCase{t: t, repo: r, review: review, merge: merge, fix: fix,
+		in: filepath.Join(root, "week"), out: filepath.Join(root, "2026-W02.json")}
+	c.write("pulls.json", c.pulls(merge))
+	c.write("pr-7/events.json", `[[{"event":"ready_for_review","created_at":"2026-01-06T00:00:00Z"}]]`)
+	c.write("pr-7/reviews.json", `[[{"state":"COMMENTED","submitted_at":"2026-01-06T05:00:00Z","user":{"login":"reviewer","type":"User"}}]]`)
+	c.write("pr-7/comments.json", fmt.Sprintf(
+		`[{"id":5,"path":"a.go","original_commit_id":%q,"original_line":2,"side":"RIGHT","user":{"type":"User"}}]`, review))
+	c.artifact("1767700000-1", c.result(collectFindingID))
+	return c
+}
+
+// pulls는 PR 7, 다른 주에 머지한 PR 6, 머지하지 않은 PR 5를 담고 PR 7을 두 번 담는다.
+func (c *collectCase) pulls(merge string) string {
+	seven := fmt.Sprintf(`{"number":7,"title":"add two","created_at":"2026-01-05T00:00:00Z",`+
+		`"merged_at":"2026-01-08T12:00:00Z","merge_commit_sha":%q,"user":{"login":"author"}}`, merge)
+	return fmt.Sprintf(`[[%s,{"number":6,"merged_at":"2026-01-02T00:00:00Z"},{"number":5,"merged_at":null}],[%s]]`, seven, seven)
+}
+
+func (c *collectCase) write(name, body string) {
+	c.t.Helper()
+	p := filepath.Join(c.in, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+	writeTestFile(c.t, p, body)
+}
+
+func (c *collectCase) result(id string) string {
+	return fmt.Sprintf(`{"version":1,"review_sha":%q,"rule_version":"rules-1","accepted":[{"id":%q,"path":"a.go",`+
+		`"start_line":2,"end_line":2,"severity":"high","severity_raw":"critical","category":"correctness",`+
+		`"confidence":0.9,"body":"틀림","evidence_lines":[2],"counterexample":"","form":"statement",`+
+		`"grade":"confirmed_by_source"}],"withheld":[],"rejected":[]}`, c.review, id)
+}
+
+func (c *collectCase) artifact(dir, result string) {
+	c.t.Helper()
+	c.write("pr-7/results/"+dir+"/artifact.zip", string(zipBytes(c.t, zipEntry{name: "result.json", body: result})))
+}
+
+func (c *collectCase) removeResults() {
+	c.t.Helper()
+	p := filepath.Join(c.in, "pr-7", "results")
+	if err := os.RemoveAll(p); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.Mkdir(p, 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *collectCase) run(now time.Time, extra ...string) (int, string) {
+	c.t.Helper()
+	args := append([]string{"--week", "2026-W02", "--repository", "example/repo", "--repo", c.repo.Dir,
+		"--ref", "main", "--in", c.in, "--rules", "../../rules", "--out", c.out}, extra...)
+	var stderr strings.Builder
+	code := runCollect(args, now, &stderr)
+	return code, stderr.String()
+}
+
+func (c *collectCase) record(now time.Time) weekly.Record {
+	c.t.Helper()
+	if code, stderr := c.run(now); code != exitOK {
+		c.t.Fatalf("code = %d: %s", code, stderr)
+	}
+	rec, err := weekly.DecodeRecord([]byte(readSource(c.t, c.out)), collectWeek)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return rec
+}
+
+func isTrue(d *weekly.Decision) bool { return d != nil && d.Value != nil && *d.Value }
+
+func TestCollectWritesRecord(t *testing.T) {
+	c := newCollectCase(t)
+	rec := c.record(collectNow)
+	if len(rec.PRs) != 1 || rec.PRs[0].PRNumber != 7 || len(rec.PRs[0].Findings) != 1 || len(rec.PRs[0].Human) != 1 {
+		t.Fatalf("기록 = %+v", rec)
+	}
+	pr := rec.PRs[0]
+	f := pr.Findings[0]
+	if f.ReviewSHA != c.review || !f.ReviewedAt.Equal(time.Unix(1767700000, 0)) || f.RuleVersion != "rules-1" ||
+		!isTrue(f.Applied) || !isTrue(f.Outdated) {
+		t.Errorf("지적 = %+v", f)
+	}
+	if h := pr.Human[0]; h.ID != "comment-5" || !isTrue(h.Applied) || !isTrue(h.Outdated) {
+		t.Errorf("사람 댓글 = %+v", h)
+	}
+	if fu := pr.Followup; fu == nil || len(fu.Candidates) != 1 || fu.Candidates[0].Kind != score.Fix ||
+		!slices.Equal(fu.Candidates[0].CoveredBy, []string{collectFindingID}) {
+		t.Errorf("followup = %+v", pr.Followup)
+	}
+	ready := time.Date(2026, 1, 6, 0, 0, 0, 0, time.UTC)
+	if pr.MergeSHA != c.merge || !pr.ReadyAt.Equal(ready) ||
+		pr.FirstHumanReviewAt == nil || !pr.FirstHumanReviewAt.Equal(ready.Add(5*time.Hour)) {
+		t.Errorf("PR = %+v", pr)
+	}
+}
+
+func TestCollectKeepsOldFindings(t *testing.T) {
+	c := newCollectCase(t)
+	c.record(collectNow)
+	c.removeResults() // artifact 만료
+	rec := c.record(collectNow)
+	if got := rec.PRs[0].Findings; len(got) != 1 || got[0].ID != collectFindingID || !isTrue(got[0].Applied) {
+		t.Errorf("지적 = %+v", got)
+	}
+}
+
+func TestCollectKeepsOtherRepositories(t *testing.T) {
+	c := newCollectCase(t)
+	rec := c.record(collectNow)
+	other := rec.PRs[0]
+	other.Repository, other.Followup = "other/repo", nil
+	rec.PRs = []weekly.PR{other}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, c.out, string(data))
+	got := c.record(collectNow)
+	if len(got.PRs) != 2 || got.PRs[0].Repository != "example/repo" || got.PRs[1].Repository != "other/repo" ||
+		got.PRs[1].Followup != nil {
+		t.Errorf("기록 = %+v", got.PRs)
+	}
+}
+
+func TestCollectKeepsEarliestReview(t *testing.T) {
+	c := newCollectCase(t)
+	reviewedAt := func(dirs ...string) int64 {
+		t.Helper()
+		c.removeResults()
+		for _, d := range dirs {
+			c.artifact(d, c.result(collectFindingID))
+		}
+		got := c.record(collectNow).PRs[0].Findings
+		if len(got) != 1 {
+			t.Fatalf("지적 = %+v", got)
+		}
+		return got[0].ReviewedAt.Unix()
+	}
+	if got := reviewedAt("1767800000-2"); got != 1767800000 {
+		t.Errorf("첫 실행 = %d", got)
+	}
+	if got := reviewedAt("1767700000-1", "1767900000-3"); got != 1767700000 {
+		t.Errorf("기존 기록보다 이른 리뷰 = %d", got)
+	}
+	if got := reviewedAt("1767900000-3"); got != 1767700000 {
+		t.Errorf("기존 기록보다 늦은 리뷰 = %d", got)
+	}
+}
+
+func TestCollectOpenWindows(t *testing.T) {
+	c := newCollectCase(t)
+	pr := c.record(collectMergedAt.AddDate(0, 0, 6)).PRs[0]
+	if f := pr.Findings[0]; !isTrue(f.Applied) || f.Outdated != nil || pr.Followup != nil || pr.Human[0].Outdated != nil {
+		t.Errorf("6일 뒤 = %+v", pr)
+	}
+	pr = c.record(collectMergedAt.AddDate(0, 0, 8)).PRs[0]
+	if f := pr.Findings[0]; !isTrue(f.Outdated) || pr.Followup != nil {
+		t.Errorf("8일 뒤 = %+v", pr)
+	}
+	if pr = c.record(collectNow).PRs[0]; pr.Followup == nil {
+		t.Errorf("30일 뒤 = %+v", pr)
+	}
+}
+
+// 창이 안 끝난 것이 아닌 채점 오류는 null로 바꾸지 않고 실패한다.
+func TestCollectFailsOnMissingCommit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup func(c *collectCase) []string
+		days  int // 머지 뒤 지난 날
+		want  string
+	}{
+		"applied: 머지 커밋이 없음": {func(c *collectCase) []string {
+			c.write("pulls.json", c.pulls(strings.Repeat("0", 40)))
+			return nil
+		}, 30, "저장소에 없다"},
+		// 14일 창이 열려 있어 followup은 브랜치를 읽지 않는다. outdated 오류만 남는다.
+		"outdated: 브랜치가 없음": {func(*collectCase) []string { return []string{"--ref", "none"} }, 8, "rev-list"},
+		"followup: first-parent 밖": {func(c *collectCase) []string {
+			// side의 첫째 부모 이력에는 머지 커밋이 없고, 머지 커밋으로 들어오기만 한다.
+			at := collectMergedAt.AddDate(0, 0, 2)
+			c.repo.Git(at, "checkout", "--quiet", "-b", "side", c.merge+"^1")
+			c.repo.Commit(at, map[string]*string{"b.go": scoretest.Text("b")})
+			c.repo.Git(at, "merge", "--quiet", "--no-ff", "-m", "merge main", c.merge)
+			return []string{"--ref", "side"}
+		}, 30, "first-parent"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCollectCase(t)
+			code, stderr := c.run(collectMergedAt.AddDate(0, 0, tc.days), tc.setup(c)...)
+			checkFailure(t, code, exitInput, "", stderr, tc.want)
+			assertNoFile(t, c.out)
+		})
+	}
+}
+
+func TestCollectFailures(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup func(c *collectCase)
+		extra []string
+		code  int
+		want  string
+	}{
+		"pulls 없음":       {func(c *collectCase) { removeAll(c, "pulls.json") }, nil, exitUsage, "pulls.json"},
+		"pulls 해석 불가":    {func(c *collectCase) { c.write("pulls.json", "{") }, nil, exitInput, "PR 목록"},
+		"작성자 없음":         {func(c *collectCase) { c.write("pulls.json", `[[{"number":7,"merged_at":"2026-01-08T12:00:00Z"}]]`) }, nil, exitInput, "user"},
+		"PR 폴더 없음":       {func(c *collectCase) { removeAll(c, "pr-7") }, nil, exitUsage, "reviews.json"},
+		"events 없음":      {func(c *collectCase) { removeAll(c, "pr-7/events.json") }, nil, exitUsage, "events.json"},
+		"reviews 해석 불가":  {func(c *collectCase) { c.write("pr-7/reviews.json", "{") }, nil, exitInput, "reviews.json"},
+		"comments 없음":    {func(c *collectCase) { removeAll(c, "pr-7/comments.json") }, nil, exitUsage, "comments.json"},
+		"comments 해석 불가": {func(c *collectCase) { c.write("pr-7/comments.json", "{") }, nil, exitInput, "리뷰 댓글"},
+		"results 없음":     {func(c *collectCase) { removeAll(c, "pr-7/results") }, nil, exitUsage, "results"},
+		"폴더 이름":          {func(c *collectCase) { c.artifact("latest", c.result(collectFindingID)) }, nil, exitInput, "<시각>-<id>"},
+		"zip이 아님":        {func(c *collectCase) { c.write("pr-7/results/1767700000-1/artifact.zip", "no") }, nil, exitInput, "zip"},
+		"result 형식": {func(c *collectCase) { c.artifact("1767700000-1", `{"version":2,"accepted":[]}`) },
+			nil, exitInput, "result.json"},
+		"result 값":   {func(c *collectCase) { c.artifact("1767700000-1", c.result("short")) }, nil, exitInput, "검사를 통과하지"},
+		"저장소 이름":     {func(*collectCase) {}, []string{"--repository", "example"}, exitInput, "repository"},
+		"measure 없음": {func(*collectCase) {}, []string{"--rules", "testdata"}, exitUsage, "measure.yaml"},
+		"주 형식":       {func(*collectCase) {}, []string{"--week", "2026-2"}, exitUsage, "2026-W52"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCollectCase(t)
+			tc.setup(c)
+			code, stderr := c.run(collectNow, tc.extra...)
+			checkFailure(t, code, tc.code, "", stderr, tc.want)
+			assertNoFile(t, c.out)
+		})
+	}
+}
+
+func removeAll(c *collectCase, name string) {
+	c.t.Helper()
+	if err := os.RemoveAll(filepath.Join(c.in, name)); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func TestCollectKeepsRecordOnFailure(t *testing.T) {
+	c := newCollectCase(t)
+	c.record(collectNow)
+	before := readSource(t, c.out)
+	c.write("pr-7/results/1767700000-1/artifact.zip", "no")
+	if code, stderr := c.run(collectNow); code != exitInput || readSource(t, c.out) != before {
+		t.Errorf("code = %d: %s", code, stderr)
+	}
+	writeTestFile(t, c.out, "{")
+	code, stderr := c.run(collectNow)
+	checkFailure(t, code, exitInput, "", stderr, "2026-W02.json")
+	if readSource(t, c.out) != "{" {
+		t.Error("읽지 못한 기존 기록을 덮어썼다")
+	}
+}
+
+func TestCollectRejectsOpenWeek(t *testing.T) {
+	c := newCollectCase(t)
+	code, stderr := c.run(collectWeek.End().Add(-time.Second))
+	checkFailure(t, code, exitInput, "", stderr, "끝나지 않았다")
+	assertNoFile(t, c.out)
+}
+
+func TestCollectUsage(t *testing.T) {
+	code, _, stderr := runCLI("collect")
+	if code != exitUsage || !strings.Contains(stderr, "reviewbot collect --week") {
+		t.Errorf("code = %d: %s", code, stderr)
+	}
+}
+
+func TestFirstHumanReview(t *testing.T) {
+	ready := time.Date(2026, 1, 6, 0, 0, 0, 0, time.UTC)
+	merged := ready.Add(48 * time.Hour)
+	at := func(d time.Duration) string { return ready.Add(d).Format(time.RFC3339) }
+	review := func(login, kind, state string, d time.Duration) string {
+		return fmt.Sprintf(`{"state":%q,"submitted_at":%q,"user":{"login":%q,"type":%q}}`, state, at(d), login, kind)
+	}
+	person := func(d time.Duration) string { return review("reviewer", "User", "APPROVED", d) }
+	for name, tc := range map[string]struct {
+		reviews string
+		want    string // 비면 없음
+	}{
+		"사람":          {person(time.Hour), at(time.Hour)},
+		"가장 이른 것":     {person(3*time.Hour) + "," + person(2*time.Hour) + "," + person(4*time.Hour), at(2 * time.Hour)},
+		"봇":           {review("bot", "Bot", "COMMENTED", time.Hour), ""},
+		"작성자":         {review("author", "User", "COMMENTED", time.Hour), ""},
+		"PENDING":     {review("reviewer", "User", "PENDING", time.Hour), ""},
+		"제출 전":        {`{"state":"COMMENTED","user":{"login":"reviewer","type":"User"}}`, ""},
+		"계정 없음":       {fmt.Sprintf(`{"state":"COMMENTED","submitted_at":%q,"user":null}`, at(time.Hour)), ""},
+		"머지 시각":       {person(48 * time.Hour), at(48 * time.Hour)},
+		"머지 뒤":        {person(48*time.Hour + time.Second), ""},
+		"ready보다 이르면": {person(-time.Hour), at(0)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var reviews []prReview
+			if err := json.Unmarshal([]byte("["+tc.reviews+"]"), &reviews); err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if first := firstHumanReview(reviews, "author", ready, merged); first != nil {
+				got = first.Format(time.RFC3339)
+			}
+			if got != tc.want {
+				t.Errorf("= %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadyAtUsesLastReadyEvent(t *testing.T) {
+	created := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	event := func(name string, h int) issueEvent {
+		return issueEvent{Event: name, CreatedAt: created.Add(time.Duration(h) * time.Hour)}
+	}
+	events := []issueEvent{event("ready_for_review", 5), event("labeled", 9), event("ready_for_review", 3)}
+	if got := readyAt(created, events); !got.Equal(created.Add(5 * time.Hour)) {
+		t.Errorf("readyAt = %s", got)
+	}
+	if got := readyAt(created, events[1:2]); !got.Equal(created) {
+		t.Errorf("이벤트가 없으면 = %s", got)
+	}
+}
+
+// fetchWeek는 script를 셸로 쓰는 가짜 gh를 PATH에 두고 fetch-week.sh를 실행한다.
+func fetchWeek(t *testing.T, script, out string) ([]byte, error) {
+	t.Helper()
+	bin := t.TempDir()
+	writeFile(t, bin, "gh", "#!/bin/sh\n"+script)
+	if err := os.Chmod(filepath.Join(bin, "gh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := stdexec.Command("bash", "../../scripts/fetch-week.sh", "o/r", "main", "2026-01-05", "2026-01-12", out)
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return cmd.CombinedOutput()
+}
+
+func TestFetchWeekStopsOnError(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "week")
+	// 둘째 요청(reviews)만 실패한다. 뒤의 요청은 성공하므로 set -e가 없으면 0으로 끝난다.
+	msg, err := fetchWeek(t, `case "$*" in
+*"pulls?"*) echo '[[{"number":7,"merged_at":"2026-01-08T00:00:00Z"}]]' ;;
+*/reviews*) exit 1 ;;
+*/artifacts?*) echo '[{"artifacts":[]}]' ;;
+*) echo '[[]]' ;;
+esac
+`, out)
+	if err == nil {
+		t.Fatalf("요청이 실패했는데 종료 코드가 0이다: %s", msg)
+	}
+	assertNoFile(t, filepath.Join(out, "pr-7", "events.json"))
+}
+
+func TestFetchWeekFiltersArtifacts(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "week")
+	artifact := func(id int, expired bool, head int) string {
+		return fmt.Sprintf(`{"id":%d,"expired":%t,"created_at":"2026-01-06T00:00:00Z",`+
+			`"workflow_run":{"repository_id":1,"head_repository_id":%d}}`, id, expired, head)
+	}
+	script := fmt.Sprintf(`case "$*" in
+*"pulls?"*) echo '[[{"number":7,"merged_at":"2026-01-05T00:00:00Z"},{"number":8,"merged_at":"2026-01-12T00:00:00Z"},{"number":9,"merged_at":null}]]' ;;
+*/artifacts?*) echo '[{"artifacts":[%s,%s,%s]}]' ;;
+*/zip) echo zip ;;
+*) echo '[[]]' ;;
+esac
+`, artifact(1, false, 1), artifact(2, true, 1), artifact(3, false, 2))
+	if msg, err := fetchWeek(t, script, out); err != nil {
+		t.Fatalf("%v: %s", err, msg)
+	}
+	names := func(dir string) (got []string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			got = append(got, e.Name())
+		}
+		return got
+	}
+	if got := names(filepath.Join(out, "pr-7", "results")); !slices.Equal(got, []string{"1767657600-1"}) {
+		t.Errorf("내려받은 artifact = %v", got)
+	}
+	if got := names(out); !slices.Equal(got, []string{"numbers", "pr-7", "pulls.json"}) {
+		t.Errorf("출력 = %v", got)
+	}
+	if msg, err := fetchWeek(t, script, out); err == nil {
+		t.Errorf("이미 있는 출력 폴더에 썼다: %s", msg)
+	}
+}

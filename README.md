@@ -32,7 +32,7 @@
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
 | `.github/workflows/review.yml` | 재사용 리뷰 워크플로(test·analyze·publish job 분리) | 있음. 연결한 모델 제공자가 없어 analyze job은 실패 |
-| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `score`, `sample`, `labels`, `eval` | 있음 |
+| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `score`, `collect`, `sample`, `labels`, `report`, `eval` | 있음 |
 | `finding/` | 지적 형식과 검사 | 있음 |
 | `model/` | 모델 호출 인터페이스, 실행 기록 형식, 테스트용 가짜. 제공자 어댑터는 계획 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span`·`record.Run` 생성과 파일 기록 | 있음 |
@@ -41,14 +41,14 @@
 | `policy/` | 규칙 파일 읽기, 심각도·표현·중복 판정 | 있음 |
 | `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | `finder.md`, `verifier.md` 있음 |
 | `score/` | 반영·Outdated 계산, 머지 뒤 14일 되돌림·후속 수정 후보 | 있음 |
-| `weekly/` | ISO 주, 주간 기록 형식, 라벨 파일 검사, 라벨링 표본 | 있음 |
-| `records/` | 주간 기록(`<주>.json`) | 폴더만 있음. 만드는 명령은 계획(#17) |
+| `weekly/` | ISO 주, 주간 기록 형식, 라벨 파일 검사, 라벨링 표본, 주간 보고 집계 | 있음 |
+| `records/` | 주간 기록(`<주>.json`) | 폴더만 있음. `collect`가 만든다. 아직 기록 파일 없음 |
 | `labels/` | 사람이 단 지적 판정 라벨(`<주>.yaml`) | 있음. 아직 라벨 파일 없음 |
 | `eval/` | 정답 사례 읽기, 지적 대조, 짝 비교 | 있음 |
 | `goldset/` | 정답 PR 세트 | 형식 설명만 있음. 사례는 사람이 확정해 추가(#14) |
 | `examples/caller.yml` | 호출 저장소용 진입 워크플로 예시 | 있음 |
-| `scripts/` | publish job의 PR 읽기, 워크플로 검사 | 있음 |
-| `docs/` | 설계 메모, 측정 결과 | `design/` 있음 |
+| `scripts/` | publish job의 PR 읽기, 주간 기록용 PR 읽기, 워크플로 검사 | 있음 |
+| `docs/` | 설계 메모, 측정 결과 | `design/`, `reports/`(순서와 지표 설명만. 아직 보고 없음) |
 
 ## 권한 경계
 
@@ -339,6 +339,21 @@ reviewbot labels --labels labels --records records [--changed-by <GitHub 계정 
 - `--changed-by`: 라벨 폴더를 바꾼 PR 작성자의 `user.type`. `User`나 빈 값이 아니면 실패한다. CI가 채운다
 - 종료 코드: 0 완료, 1 검사 실패(그 주의 기록 파일 없음, 이미 있는 `--out` 포함), 2 사용법·파일 입출력(라벨·기록 폴더 없음, `sample`의 기록 파일 없음 포함)
 
+## 주간 보고
+
+merge한 PR의 지적과 채점을 주 단위 기록으로 모으고 보고를 만든다. 순서와 지표의 뜻은 [docs/reports/README.md](docs/reports/README.md), 계약은 [docs/design/v0.2.md](docs/design/v0.2.md)의 #17 절이다.
+
+```sh
+bash scripts/fetch-week.sh <owner/repo> <base 브랜치> <시작일> <끝일(제외)> <출력 폴더>
+reviewbot collect --week <주> --repository <owner/name> --repo <clone> --ref <머지한 브랜치> \
+  --in <출력 폴더> --rules rules --out records/<주>.json
+reviewbot report --week <주> --records records --labels labels --out docs/reports/<주>.md
+```
+
+- `collect`: 네트워크를 쓰지 않고 받은 파일과 로컬 git만 읽는다. `--out`이 있으면 다른 저장소의 PR과 기존 지적을 남긴다. 7일·14일 창이 안 끝난 채점은 `null`이다
+- `report`: 반영과 확정된 놓침을 심각도별로 같은 표에 둔다. 라벨 파일이 없어도 만든다. 같은 입력이면 같은 바이트다
+- 종료 코드: 0 완료, 1 입력 해석 불가·끝나지 않은 주·채점 실패, 2 사용법·파일 입출력(`collect`의 입력 파일 없음, `report`의 기록 파일 없음 포함)
+
 ## 평가
 
 모델·프롬프트 교체 전후를 정답 PR 세트에서 짝지어 비교한다. 사례와 설정 파일 형식은 [goldset/README.md](goldset/README.md), 계약은 [v0.2.md](docs/design/v0.2.md)의 #13 절이다.
@@ -387,7 +402,11 @@ bash scripts/lint-workflows.sh
 - 못 함: 실제 PR의 리뷰 댓글과 squash 머지에 `score` 실행
 - 못 함: 머지 7일 뒤 예약 실행, 결과의 온톨로지 반영
 - 확인: `weekly`·`sample`·`labels`의 단위 테스트(지어낸 기록·라벨). 표본 id는 구현과 따로 계산한 값과 비교. CI의 라벨 검사 단계는 PR 실행으로 확인
-- 못 함: 실제 기록으로 `sample`·`labels` 실행(기록을 만드는 `collect`가 #17)
+- 못 함: 봇 지적이 든 실제 기록으로 `sample`·`labels` 실행
+- 확인: `report`·`collect`의 단위 테스트(지어낸 기록, 고정 git 저장소, 가짜 `gh`), 안전장치를 하나씩 빼면 해당 테스트가 실패함
+- 확인: 이 저장소의 병합 PR에 `fetch-week.sh`, `collect`, `report` 실행(봇 지적 0건)
+- 못 함: 실제 1주 보고. 봇이 실제 PR을 리뷰한 주가 아직 없음(#4, #9). 실제 artifact의 내려받기와 `result.json` 읽기도 같은 이유로 확인하지 못함
+- 못 함: 커밋이 둘 이상인 PR을 rebase로 머지한 경우. `collect`는 마지막 커밋이 넣은 줄만 따라간다(`score followup --before`로 따로 확인)
 - 못 막음: 사람 계정을 쓰는 에이전트가 단 라벨. `by`와 PR 작성자 종류로는 구분하지 못한다
 - 못 함: 손으로 더한 라벨 항목이 표본인지 확인. 검사는 기록에 있는지만 본다
 - 못 함: 비율 30%와 분류별 5건이 맞는지. 라벨에 드는 시간을 재고 사람이 조정
@@ -403,4 +422,4 @@ bash scripts/lint-workflows.sh
 - 못 함: 실제 모델로 잰 탐지 수와 회차 사이의 흔들림. 2회 반복으로 충분한지
 - 못 함: 검증 모델까지 포함한 비교. `eval`은 지적 단계만 비교한다
 - 못 함: 사례의 라이선스 표기가 맞는지. 사람이 확인한다
-- 모델 제공자 어댑터는 구현 전이다. 놓침은 후보 탐지와 사람 라벨 형식까지만 있고 집계는 없다
+- 모델 제공자 어댑터는 구현 전이다. 놓침은 후보 탐지, 사람 라벨, 주간 보고의 집계까지 있다
