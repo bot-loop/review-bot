@@ -23,7 +23,6 @@ jobs:
     with:
       model: example-model
       data_scope: internal
-      confidence_threshold: 0.7
       test_command: go test ./...
     secrets:
       model_api_key: ${{ secrets.REVIEW_MODEL_API_KEY }}

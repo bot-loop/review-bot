@@ -34,12 +34,15 @@ const (
 	ruleDownload    = "download_artifact"
 	ruleRun         = "run_expression"
 	ruleForbidden   = "forbidden_string"
+	ruleRulesSource = "rules_source"
 )
 
 var (
 	pinnedRe  = regexp.MustCompile(`@[0-9a-f]{40}$`)
 	secretsRe = regexp.MustCompile(`(?i)\bsecrets\s*[.\[)]`)
-	tokenRe   = regexp.MustCompile(`(?i)\bgithub\s*(\.\s*token\b|\[\s*'token')|toJSON\(\s*github\s*\)`)
+	// run 안의 --rules 값. 줄 잇기(\)와 = 꼴도 읽는다.
+	rulesArgRe = regexp.MustCompile(`(?:^|\s)--?rules(?:=|(?:\s|\\\n)+)(\S*)`)
+	tokenRe    = regexp.MustCompile(`(?i)\bgithub\s*(\.\s*token\b|\[\s*'token')|toJSON\(\s*github\s*\)`)
 
 	jobPermissions = map[string]any{
 		"test":    map[string]any{"contents": "read"},
@@ -189,8 +192,16 @@ func checkReviewWorkflow(src []byte) []string {
 }
 
 func checkStep(job string, step map[string]any, fail func(string)) {
-	if run, ok := step["run"].(string); ok && strings.Contains(run, "${{") {
-		fail(ruleRun)
+	if run, ok := step["run"].(string); ok {
+		if strings.Contains(run, "${{") {
+			fail(ruleRun)
+		}
+		// 규칙은 도구 커밋에서만 읽는다. 호출 저장소의 rules/는 PR이 바꿀 수 있다.
+		for _, m := range rulesArgRe.FindAllStringSubmatch(run, -1) {
+			if m[1] != "tool/rules" {
+				fail(ruleRulesSource)
+			}
+		}
 	}
 	uses, ok := step["uses"].(string)
 	if !ok {
@@ -252,6 +263,13 @@ func TestReviewWorkflowCheckoutRefs(t *testing.T) {
 }
 func TestReviewWorkflowNoCache(t *testing.T) { assertRules(t, ruleCache) }
 
+func TestReviewWorkflowRulesSource(t *testing.T) {
+	assertRules(t, ruleRulesSource)
+	if !strings.Contains(readSource(t, reviewWorkflow), "--rules tool/rules") {
+		t.Error("review.yml이 --rules tool/rules를 넘기지 않는다")
+	}
+}
+
 func TestReviewWorkflowClean(t *testing.T) {
 	if bad := checkReviewWorkflow([]byte(readSource(t, reviewWorkflow))); len(bad) != 0 {
 		t.Errorf("review.yml 위반: %v", bad)
@@ -300,6 +318,9 @@ func TestWorkflowCheckCatchesMutations(t *testing.T) {
 		{"run_expression", "bash tool/scripts/fetch-pr.sh \"$REPO\"", "bash tool/scripts/fetch-pr.sh \"${{ github.head_ref }}\"", ruleRun},
 		{"pull_request_target", "github.event_name != 'pull_request' ||", "github.event_name != 'pull_request_target' ||", ruleForbidden},
 		{"continue_on_error", "      - name: PR 테스트 실행\n", "      - name: PR 테스트 실행\n        continue-on-error: true\n", ruleForbidden},
+		{"rules_from_base", "--rules tool/rules", "--rules base/rules", ruleRulesSource},
+		{"rules_equals", "--rules tool/rules", "--rules=base/rules", ruleRulesSource},
+		{"rules_next_line", "--rules tool/rules", "--rules \\\n              rules", ruleRulesSource},
 		{"duplicate_key", "    needs: test\n", "    needs: test\n    needs: test\n", ruleYAML},
 		{"anchor", "    needs: test\n", "    needs: &n test\n", ruleYAML},
 	}

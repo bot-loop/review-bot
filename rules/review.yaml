@@ -1,0 +1,4 @@
+# 측정 전 임시값. 바꿀 때는 #17의 측정 결과를 PR에 적음
+version: 1
+question:
+  confidence_below: 0.7
