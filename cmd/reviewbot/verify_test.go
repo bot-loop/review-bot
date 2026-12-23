@@ -418,6 +418,51 @@ func TestVerifyLargeCounterexamplesReachPlan(t *testing.T) {
 	}
 }
 
+// TestVerifyLargeEvidenceReachesPlan은 이슈 완료 조건이다(#55). U+2028은 JSON에서 세 바이트가 여섯 바이트로 늘어난다.
+// 근거를 그 글자로 응답 한도까지 채워도 verdicts.json이 분석 artifact의 항목 한도를 넘지 않는다.
+func TestVerifyLargeEvidenceReachesPlan(t *testing.T) {
+	const (
+		count  = 20 // 저장소 규칙의 max_findings
+		filler = "\u2028"
+		good   = `{"line":4,"quote":"if err != nil {"}`
+	)
+	fill := func(parts int, build func(string) string) string {
+		return build(strings.Repeat(filler, (maxClaimBytes-len(build("")))/len(filler)/parts))
+	}
+	for name, c := range map[string]struct{ text, want string }{
+		"one_quote": {fill(1, func(s string) string {
+			return `{"evidence":[{"line":4,"quote":"` + s + `"}],"counterexample":"","test":null,"claim":"supports"}`
+		}), "unverified:evidence_mismatch"},
+		"many_quotes": {fill(20, func(s string) string {
+			quotes := slices.Repeat([]string{`{"line":4,"quote":"` + s + `"}`}, 20)
+			return `{"evidence":[` + strings.Join(quotes, ",") + `],"counterexample":"","test":null,"claim":"supports"}`
+		}), "unverified:evidence_mismatch"},
+		"test_name": {fill(1, func(s string) string {
+			return `{"evidence":[` + good + `],"counterexample":"","test":{"name":"` + s + `","log_line":"l"},"claim":"supports"}`
+		}), "confirmed_by_source:"},
+		"log_line": {fill(1, func(s string) string {
+			return `{"evidence":[` + good + `],"counterexample":"","test":{"name":"T","log_line":"` + s + `"},"claim":"supports"}`
+		}), "confirmed_by_source:"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vc := newVerifyCase(t)
+			vc.findings = nil
+			for i := range count {
+				vc.findings = append(vc.findings, verifyFinding(fmt.Sprintf("지적 %d", i), "high"))
+			}
+			vc.reply = answer(c.text)
+			got := vc.verify(t)
+			got.expectVerdicts(t, slices.Repeat([]string{c.want}, count)...)
+			if size := len(readSource(t, got.out)); size > maxFindingsBytes {
+				t.Errorf("verdicts.json이 %d바이트다", size)
+			}
+			if rv, judged := vc.plan(t, got); len(rv.Comments) != count || len(judged.Accepted) != count {
+				t.Errorf("댓글 %d개, 지적 %d건", len(rv.Comments), len(judged.Accepted))
+			}
+		})
+	}
+}
+
 // everyoneRules는 저장소의 규칙에서 표시 대상만 everyone으로 바꾼 복사본이다. 게시 본문을 보려는 것이다.
 func everyoneRules(t *testing.T) string {
 	t.Helper()
