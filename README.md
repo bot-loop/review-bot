@@ -15,7 +15,7 @@
 - 규칙 코드가 지적 형식, 줄 범위, 심각도 상한, 중복을 검사한다
 - 확신 문턱 미만 지적은 질문형으로 바꿔 표시한다
 - 지적은 처음에 PR 대화에 올리지 않고 작성자용 실행 요약에 둔다
-- 머지 뒤 지적별 머지 전 반영, 7일 Outdated, 14일 안 revert·후속 수정을 계산해 Score로 기록한다
+- 머지 뒤 지적별 머지 전 반영, 7일 Outdated, 14일·30일·90일 안 revert·후속 수정을 계산해 Score로 기록한다
 - 정답 PR 세트로 프롬프트·모델 교체 전후를 짝지어 비교한다
 - 매주 규칙 개선 PR 초안을 연다. 머지는 사람이 한다
 - 리뷰 끝에 이해 확인 문제를 단다. 머지는 막지 않는다
@@ -42,7 +42,7 @@
 | `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도, 후속 변경의 수정 신호, 라벨 표본 설정, 개선안 문턱, 이해 확인 문제의 문항 수와 호출 한도, 표시 대상, 재리뷰 상한 | 있음 |
 | `policy/` | 규칙 파일 읽기, 심각도·표현·중복 판정 | 있음 |
 | `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | `finder.md`, `verifier.md`, `quiz.md` 있음 |
-| `score/` | 반영·Outdated 계산, 머지 뒤 14일 되돌림·후속 수정 후보 | 있음 |
+| `score/` | 반영·Outdated 계산, 머지 뒤 14일·30일·90일 되돌림·후속 수정 후보 | 있음 |
 | `weekly/` | ISO 주, 주간 기록 형식, 라벨 파일 검사, 라벨링 표본, 주간 보고 집계, 개선안 판정, 거절 기록 | 있음 |
 | `records/` | 주간 기록(`<주>.json`) | 폴더만 있음. `collect`가 만든다. 아직 기록 파일 없음 |
 | `labels/` | 사람이 단 지적 판정 라벨(`<주>.yaml`) | 있음. 아직 라벨 파일 없음 |
@@ -344,16 +344,16 @@ reviewbot score outdated --ref origin/main <위와 같은 인자>
 - 다른 파일로 옮긴 코드, 일부만 옮긴 범위는 바뀐 것으로 센다
 - `--ref`는 머지 7일 뒤까지 fetch한 상태여야 한다. 명령은 이를 확인하지 못한다
 
-### 머지 뒤 14일 되돌림·후속 수정
+### 머지 뒤 14일·30일·90일 되돌림·후속 수정
 
-`reviewbot score followup`은 PR이 넣은 줄을 머지 커밋부터 따라가며 14일 안의 되돌림·후속 수정을 놓침 후보(`revert_or_fix_within_14d`)로 남긴다. `value`는 후보이고 확정은 사람 라벨이 한다. 계약은 [docs/design/v0.2.md](docs/design/v0.2.md)의 #11 절이다.
+`reviewbot score followup`은 PR이 넣은 줄을 머지 커밋부터 따라가며 창 안의 되돌림·후속 수정을 놓침 후보로 남긴다. 창은 `--days`로 고르고 Score 이름은 `revert_or_fix_within_14d`(기본값), `_30d`, `_90d`다. `value`는 후보이고 확정은 사람 라벨이 한다. 계약은 [docs/design/v0.2.md](docs/design/v0.2.md)의 #11 절이다.
 
 ```sh
 gh api --paginate --slurp "repos/<owner>/<name>/pulls?state=closed&base=<브랜치>&sort=updated&direction=desc&per_page=100" > pulls.json
 
-# 머지 14일 뒤
+# 머지 14일 뒤. 30일·90일 뒤에는 --days 30, --days 90
 reviewbot score followup --repository <owner/name> --pr <번호> --merge-sha <커밋> --ref origin/main \
-  --rules rules --pulls pulls.json [--before <커밋>] [--findings <validate 결과> --review-sha <커밋>] \
+  --rules rules --pulls pulls.json [--days <14|30|90>] [--before <커밋>] [--findings <validate 결과> --review-sha <커밋>] \
   [--repo <clone 경로>] [--out <파일>]
 ```
 
@@ -363,11 +363,13 @@ reviewbot score followup --repository <owner/name> --pr <번호> --merge-sha <�
 | `fix` | PR이 넣은 줄을 바꿨고 PR 제목(없으면 커밋 제목)이나 라벨에 수정 신호가 있음 | 예 |
 | `same_lines` | PR이 넣은 줄을 바꿨고 수정 신호가 없음 | 아니요 |
 
+- 창이 끝났는지와 `value`는 `bot-record`의 `record.CorrectedWithin`이 판정한다. 창 끝과 같은 시각의 커밋은 창에 들고 채점은 창 끝을 지난 뒤에만 한다
+- `--ref`는 창 끝까지 fetch한 상태여야 한다. 명령은 이를 확인하지 못한다
 - `--pulls`: 커밋 메시지를 비우고 squash하는 저장소는 `Reverts`가 PR 본문에만 남아 필요하다
 - `--before`: rebase 머지한 PR은 머지 직전 커밋을 준다. 기본값은 머지 커밋의 첫째 부모
 - 후보의 `lines`는 머지 커밋 기준이다. `covered_by`는 그 줄에 단 봇 지적 id이고 지적 입력이 없으면 `null`이다. 머지 커밋으로 자리를 옮길 수 없는 지적은 빠진다
 - 판정 불가: `no_added_lines`(넣은 줄이 없음), `untracked`(파일 삭제, 줄 옮김, 바이너리·링크 전환으로 끝까지 따라가지 못한 줄이 있고 `true` 후보가 없음). 놓친 줄은 `lost`에 남는다
-- 종료 코드: 0 채점 끝, 1 입력 해석 불가·14일 창이 안 끝남·머지 커밋이 `--ref`의 first-parent 이력에 없음·`--before`가 조상이 아님·git 실패, 2 사용법·파일 입출력(`measure.yaml` 없음 포함)
+- 종료 코드: 0 채점 끝, 1 입력 해석 불가·창이 안 끝남·머지 커밋이 `--ref`의 first-parent 이력에 없음·`--before`가 조상이 아님·git 실패, 2 사용법·파일 입출력(`measure.yaml` 없음 포함)
 - 한계: 다른 파일에서 고친 수정, 줄을 바꾸지 않은 회피 수정은 찾지 못한다
 
 ## 라벨
@@ -508,9 +510,11 @@ bash scripts/lint-workflows.sh
 - 못 막음: 사람 계정을 쓰는 에이전트가 단 라벨. `by`와 PR 작성자 종류로는 구분하지 못한다
 - 못 함: 손으로 더한 라벨 항목이 표본인지 확인. 검사는 기록에 있는지만 본다
 - 못 함: 비율 30%와 분류별 5건이 맞는지. 라벨에 드는 시간을 재고 사람이 조정
-- 확인: `score followup`의 단위 테스트. 고정 git 저장소로 revert·같은 줄 수정·다른 줄 수정 구분, 14일 창 경계
+- 확인: `score followup`의 단위 테스트. 고정 git 저장소로 revert·같은 줄 수정·다른 줄 수정 구분, 14일·30일·90일 창의 경계와 판정
 - 확인: 이 저장소의 병합 PR 12건에 `FollowUps` 실행(시각만 창 뒤로 둠). squash 이력에서 오류 없이 끝남
-- 못 함: 14일이 실제로 지난 PR에 `score followup` 실행, 머지 14일 뒤 예약 실행
+- 확인: 머지 90일이 지난 공개 저장소(`spf13/cobra`)의 PR 6건에 `score followup --days 14·30·90` 실행. 오류 없이 끝났고 후보는 `same_lines` 1건
+- 못 함: 봇이 리뷰한 PR에 창이 끝난 뒤 `score followup` 실행, 예약 실행
+- 못 함: 30일·90일 채점을 주간 기록과 보고에 넣는 일. `score followup`의 결과 파일로만 나온다
 - 못 함: 수정 신호가 실제 fix PR을 잡는 비율. rebase 머지 저장소의 PR 목록 `merge_commit_sha` 대응
 - 못 함: 실제 모델 출력이 이 형식과 얼마나 맞는지(`bad_json`·`missing_field` 비율)
 - 못 함: GitHub가 `＠`를 멘션으로 처리하지 않는지, `&lt;`·`&amp;#64;`가 화면에 어떻게 보이는지. 테스트 저장소 PR 댓글로 확인해야 한다

@@ -14,13 +14,23 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bot-loop/bot-record/record"
 )
 
-// 머지 뒤 되돌림·후속 수정 Score의 이름과 창.
+// 머지 뒤 되돌림·후속 수정 Score의 이름. 30일·90일 창은 record.Window30d, record.Window90d다.
 const (
 	RevertOrFix14d = "revert_or_fix_within_14d"
+	RevertOrFix30d = "revert_or_fix_within_30d"
+	RevertOrFix90d = "revert_or_fix_within_90d"
 	FollowupWindow = 14 * 24 * time.Hour
 )
+
+var followupNames = map[time.Duration]string{
+	FollowupWindow:   RevertOrFix14d,
+	record.Window30d: RevertOrFix30d,
+	record.Window90d: RevertOrFix90d,
+}
 
 // FollowUps의 판정 불가 이유.
 const (
@@ -66,7 +76,7 @@ type Lost struct {
 	Reason Reason `json:"reason"` // file_deleted, moved, binary, not_regular_file
 }
 
-// Followup은 PR 하나의 머지 뒤 14일 채점이다. Value는 후보이고 확정은 사람 라벨이 한다.
+// Followup은 PR 하나를 창 하나로 본 머지 뒤 채점이다. Value는 후보이고 확정은 사람 라벨이 한다.
 type Followup struct {
 	Version     int         `json:"version"`
 	Name        string      `json:"name"`
@@ -133,10 +143,15 @@ func Pulls(r io.Reader) ([]Pull, error) {
 	return out, nil
 }
 
-// FollowUps는 PR이 넣은 줄을 머지 커밋부터 따라가며 FollowupWindow 안의 되돌림·후속 수정을 찾는다.
-// now가 창 끝보다 이르면 ErrWindowOpen이다.
-func FollowUps(ctx context.Context, t Target, in FollowupInput, now time.Time) (Followup, error) {
+// FollowUps는 PR이 넣은 줄을 머지 커밋부터 따라가며 window 안의 되돌림·후속 수정을 찾는다.
+// window는 FollowupWindow, record.Window30d, record.Window90d 중 하나다. 판정은 record.CorrectedWithin이 한다.
+// now가 창 끝을 지나지 않았으면(창 끝과 같은 시각 포함) ErrWindowOpen이다.
+func FollowUps(ctx context.Context, t Target, in FollowupInput, now time.Time, window time.Duration) (Followup, error) {
 	var none Followup
+	name, ok := followupNames[window]
+	if !ok {
+		return none, fmt.Errorf("모르는 창이다: %s", window)
+	}
 	r := repo{ctx: ctx, dir: t.Dir}
 	merge, err := r.commit(t.MergeSHA)
 	if err != nil {
@@ -146,9 +161,10 @@ func FollowUps(ctx context.Context, t Target, in FollowupInput, now time.Time) (
 	if err != nil {
 		return none, err
 	}
-	deadline := mergedAt.Add(FollowupWindow)
-	if now.Before(deadline) {
-		return none, fmt.Errorf("14일 %w(%s 이후에 실행)", ErrWindowOpen, deadline.Format(time.RFC3339))
+	deadline := mergedAt.Add(window)
+	// 교정을 이미 찾았어도 창이 끝나야 후보 목록이 확정된다. 그래서 교정 없이 물어 창이 끝났는지만 본다.
+	if _, closed := record.CorrectedWithin(mergedAt, nil, now, window); !closed {
+		return none, fmt.Errorf("%d일 %w(%s를 지난 뒤에 실행)", window/(24*time.Hour), ErrWindowOpen, deadline.Format(time.RFC3339))
 	}
 	before, err := r.before(in.Before, merge)
 	if err != nil {
@@ -182,10 +198,10 @@ func FollowUps(ctx context.Context, t Target, in FollowupInput, now time.Time) (
 	added := len(w.files) > 0
 
 	out := Followup{
-		Version: FollowupVersion, Name: RevertOrFix14d, Repository: t.Repository, PRNumber: t.PRNumber,
+		Version: FollowupVersion, Name: name, Repository: t.Repository, PRNumber: t.PRNumber,
 		BeforeSHA: before, MergeSHA: merge, ObservedSHA: observed, Candidates: []Candidate{}, Lost: []Lost{},
 	}
-	positive := false
+	var fixes []time.Time
 	prev := merge
 	for _, sha := range chain[1:] {
 		parent := prev
@@ -257,21 +273,30 @@ func FollowUps(ctx context.Context, t Target, in FollowupInput, now time.Time) (
 			c.CoveredBy = overlapping(covered, c.Lines)
 		}
 		out.Candidates = append(out.Candidates, c)
-		positive = positive || kind != SameLines
+		if kind != SameLines {
+			// 이력에서 머지 커밋과 창 안의 마지막 커밋 사이에 있으므로, 시계가 어긋나 커밋 시각이 창 밖이어도 창 안의 교정이다.
+			if at.Before(mergedAt) {
+				at = mergedAt
+			} else if at.After(deadline) {
+				at = deadline
+			}
+			fixes = append(fixes, at)
+		}
 		if kind == Revert {
 			break // 되돌린 뒤의 변경은 이 PR의 줄이 아니다.
 		}
 	}
 
+	corrected, _ := record.CorrectedWithin(mergedAt, fixes, now, window)
 	switch {
-	case positive:
-		out.Value = &positive
+	case corrected:
+		out.Value = &corrected
 	case !added:
 		out.Undecidable = ReasonNoAddedLines
 	case len(out.Lost) > 0:
 		out.Undecidable = ReasonUntracked
 	default:
-		out.Value = &positive
+		out.Value = &corrected
 	}
 	return out, nil
 }

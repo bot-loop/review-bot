@@ -16,7 +16,7 @@ const scoreUsage = `       reviewbot score merged --repository <owner/name> --pr
                         [--repo <clone 경로>] [--out <파일>]
        reviewbot score outdated --ref <머지한 브랜치> (나머지는 score merged와 같음)
        reviewbot score followup --repository <owner/name> --pr <번호> --merge-sha <커밋> --ref <머지한 브랜치>
-                        --rules <폴더> [--before <커밋>] [--pulls <PR 목록>]
+                        --rules <폴더> [--days <14|30|90>] [--before <커밋>] [--pulls <PR 목록>]
                         [--findings <validate 결과> --review-sha <커밋>] [--repo <clone 경로>] [--out <파일>]`
 
 const (

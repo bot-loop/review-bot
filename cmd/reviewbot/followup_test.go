@@ -66,6 +66,7 @@ func TestScoreFollowup(t *testing.T) {
 	}{
 		"인자 없음":          {[]string{"score", "followup"}, exitUsage},
 		"--rules 없음":     {with(), exitUsage},
+		"없는 창":           {with("--rules", "../../rules", "--days", "7"), exitUsage},
 		"--review-sha만":  {with("--rules", "../../rules", "--review-sha", merge), exitUsage},
 		"measure 없음":     {with("--rules", t.TempDir()), exitUsage},
 		"measure 형식 오류":  {with("--rules", badRules), exitInput},
@@ -84,6 +85,42 @@ func TestScoreFollowup(t *testing.T) {
 			}
 			if name == "인자 없음" && (!strings.Contains(stderr.String(), "--ref") || !strings.Contains(stderr.String(), "--rules")) {
 				t.Errorf("사용법에 --ref, --rules가 없다: %s", stderr.String())
+			}
+		})
+	}
+}
+
+func TestScoreFollowupDays(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	r := scoretest.New(t)
+	r.Commit(at, map[string]*string{"a.go": scoretest.Text("one")})
+	merge := r.Commit(at, map[string]*string{"a.go": scoretest.Text("one", "two", "three")})
+	r.CommitMessage(at.AddDate(0, 0, 20), "refactor: two", map[string]*string{"a.go": scoretest.Text("one", "2", "three")})
+	r.CommitMessage(at.AddDate(0, 0, 60), "fix: three", map[string]*string{"a.go": scoretest.Text("one", "2", "3")})
+	for name, c := range map[string]struct {
+		args       []string
+		score      string
+		value      bool
+		candidates int
+	}{
+		"기본값": {nil, "revert_or_fix_within_14d", false, 0},
+		"14":  {[]string{"--days", "14"}, "revert_or_fix_within_14d", false, 0},
+		"30":  {[]string{"--days", "30"}, "revert_or_fix_within_30d", false, 1},
+		"90":  {[]string{"--days", "90"}, "revert_or_fix_within_90d", true, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr strings.Builder
+			args := append([]string{"score", "followup", "--repo", r.Dir, "--repository", "example/repo", "--pr", "7",
+				"--merge-sha", merge, "--ref", "main", "--rules", "../../rules"}, c.args...)
+			if code := run(args, nil, &stdout, &stderr); code != exitOK {
+				t.Fatalf("code = %d: %s", code, stderr.String())
+			}
+			var got score.Followup
+			if err := json.Unmarshal([]byte(stdout.String()), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Name != c.score || got.Value == nil || *got.Value != c.value || len(got.Candidates) != c.candidates {
+				t.Errorf("%s", stdout.String())
 			}
 		})
 	}

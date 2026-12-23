@@ -427,7 +427,7 @@ func scorePR(ctx context.Context, a collectArgs, pr *weekly.PR, old weekly.PR, h
 
 	followup, err := score.FollowUps(ctx, t, score.FollowupInput{
 		Ref: a.ref, Pulls: pulls, FixTitles: a.followup.FixTitles, FixLabels: a.followup.FixLabels, Items: bot,
-	}, now)
+	}, now, score.FollowupWindow)
 	switch {
 	case errors.Is(err, score.ErrWindowOpen):
 	case err != nil:

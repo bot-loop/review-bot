@@ -10,13 +10,17 @@ import (
 	"io/fs"
 	"time"
 
+	"github.com/bot-loop/bot-record/record"
 	"github.com/bot-loop/review-bot/policy"
 	"github.com/bot-loop/review-bot/score"
 )
 
 const maxPullsBytes = 50 << 20
 
-// runFollowup은 머지 뒤 14일 안의 되돌림·후속 수정 후보를 채점한다.
+// followupWindows는 --days가 받는 값이다.
+var followupWindows = map[int]time.Duration{14: score.FollowupWindow, 30: record.Window30d, 90: record.Window90d}
+
+// runFollowup은 머지 뒤 --days일 안의 되돌림·후속 수정 후보를 채점한다.
 func runFollowup(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("score followup", flag.ContinueOnError)
 	fl.SetOutput(stderr)
@@ -28,6 +32,7 @@ func runFollowup(args []string, stdout, stderr io.Writer) int {
 	fl.StringVar(&t.MergeSHA, "merge-sha", "", "머지 커밋")
 	fl.StringVar(&in.Ref, "ref", "", "머지한 브랜치")
 	fl.StringVar(&in.Before, "before", "", "머지 직전 커밋(기본값: 머지 커밋의 첫째 부모)")
+	days := fl.Int("days", 14, "머지 뒤 창의 일수(14, 30, 90)")
 	rulesDir := fl.String("rules", "", "규칙 폴더(measure.yaml)")
 	pullsPath := fl.String("pulls", "", "PR 목록 JSON(gh api --paginate --slurp)")
 	findingsPath := fl.String("findings", "", "validate 결과 JSON(봇 지적)")
@@ -37,7 +42,8 @@ func runFollowup(args []string, stdout, stderr io.Writer) int {
 		say(stderr, usage)
 		return exitUsage
 	}
-	if fl.NArg() > 0 || t.Repository == "" || t.PRNumber <= 0 || t.MergeSHA == "" || in.Ref == "" ||
+	window, ok := followupWindows[*days]
+	if !ok || fl.NArg() > 0 || t.Repository == "" || t.PRNumber <= 0 || t.MergeSHA == "" || in.Ref == "" ||
 		*rulesDir == "" || (*findingsPath == "") != (*reviewSHA == "") {
 		say(stderr, usage)
 		return exitUsage
@@ -79,7 +85,7 @@ func runFollowup(args []string, stdout, stderr io.Writer) int {
 		in.Items = append([]score.Item{}, items...)
 	}
 
-	rep, err := score.FollowUps(context.Background(), t, in, time.Now())
+	rep, err := score.FollowUps(context.Background(), t, in, time.Now(), window)
 	if err != nil {
 		say(stderr, err)
 		return exitInput
