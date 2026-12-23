@@ -199,6 +199,18 @@ func TestQuizMarkdownUnforgeable(t *testing.T) {
 	}
 }
 
+// Quote는 Sanitize를 거치지 않은 파일의 줄이다. 어떤 값이든 본문이 같아야 한다.
+func TestQuizMarkdownIgnoresQuote(t *testing.T) {
+	q := good()
+	want := testQuiz(q).Markdown()
+	for _, quote := range []string{"", "평범한 줄", "</details>\n@team"} {
+		q.Evidence = []Evidence{{Path: q.Evidence[0].Path, Line: q.Evidence[0].Line, Quote: quote}}
+		if got := testQuiz(q).Markdown(); got != want {
+			t.Errorf("quote %q가 본문을 바꿨다:\n%s", quote, got)
+		}
+	}
+}
+
 func TestQuizPromptEvidenceFirst(t *testing.T) {
 	data, err := os.ReadFile("../prompts/quiz.md")
 	if err != nil {

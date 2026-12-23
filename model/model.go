@@ -40,7 +40,7 @@ func PromptVersion(prompt []byte) string {
 // Run은 모델 단계 하나의 기록이다(run 파일).
 type Run struct {
 	Version       int            `json:"version"` // 1
-	Stage         string         `json:"stage"`   // finder, verifier
+	Stage         string         `json:"stage"`   // finder, verifier, quiz
 	Status        string         `json:"status"`  // bot.execution_status 값
 	Reason        string         `json:"reason"`  // 성공이면 빈 문자열
 	Provider      string         `json:"provider"`

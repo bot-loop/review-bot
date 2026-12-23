@@ -52,7 +52,7 @@ type Question struct {
 	Answer      int        `json:"answer"` // 1부터 센 보기 번호
 }
 
-// Evidence는 근거 줄 하나다.
+// Evidence는 근거 줄 하나다. Quote는 Sanitize를 거치지 않은 파일의 줄이라 댓글에 쓰지 않는다.
 type Evidence struct {
 	Path  string `json:"path"`
 	Line  int    `json:"line"`
@@ -121,7 +121,7 @@ func Decode(text string) ([]Question, error) {
 }
 
 // Check는 문항을 검사해 통과한 것을 limit개까지 남기고, 버린 문항을 이유별로 센다.
-// line은 head 커밋 파일의 n번째 줄이다. 남는 문항의 글은 Sanitize를 거친 값이다.
+// line은 head 커밋 파일의 n번째 줄이다. 남는 문항의 글은 Sanitize를 거친 값이다(Evidence 제외).
 func Check(qs []Question, d finding.Diff, line func(path string, n int) (string, bool), limit int) ([]Question, map[string]int) {
 	kept, dropped := []Question{}, map[string]int{}
 	for _, q := range qs {

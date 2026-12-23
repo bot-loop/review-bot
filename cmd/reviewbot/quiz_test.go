@@ -143,6 +143,34 @@ func TestQuizShowsSafePath(t *testing.T) {
 	}
 }
 
+// 경로와 파일의 줄은 PR 작성자가 정한다. generate가 쓴 댓글 본문까지 본다.
+func TestQuizCommentEscapesPath(t *testing.T) {
+	const path, line = "a`b</details>@team.go", "// </details> @everyone"
+	c := newQuizCase(t)
+	base := c.head
+	c.head = c.repo.commit(map[string]string{path: line + "\n"})
+	ctx := c.repo.context(base, c.head, "internal", "")
+	if ctx.code != 0 {
+		t.Fatalf("context code=%d stderr=%q", ctx.code, ctx.stderr)
+	}
+	c.contextDir = ctx.out
+	c.reply.Response.Text = `{"questions":[{"evidence":[{"path":"` + path + `","line":1,"quote":"` + line + `"}],` +
+		`"kind":"output","question":"?","choices":["a","b"],"explanation":"e","answer":2}]}`
+	got := c.generate(t)
+	if got.code != 0 {
+		t.Fatalf("code=%d stderr=%q", got.code, got.stderr)
+	}
+	q := readJSON[quiz.Quiz](t, filepath.Join(got.out, "quiz.json"))
+	if len(q.Questions) != 1 || !reflect.DeepEqual(q.Questions[0].Evidence, []quiz.Evidence{{Path: path, Line: 1, Quote: line}}) {
+		t.Fatalf("quiz.json = %+v", q)
+	}
+	md := readSource(t, filepath.Join(got.out, "quiz.md"))
+	if !strings.HasSuffix(md, "\n**1.** B. e (근거: `a_b&lt;/details>＠team.go:1`)\n\n</details>\n") ||
+		strings.Count(md, "</details>") != 1 || strings.Contains(md, "@") || strings.Contains(md, "everyone") {
+		t.Errorf("quiz.md =\n%s", md)
+	}
+}
+
 func TestQuizModelFailures(t *testing.T) {
 	cases := map[string]struct {
 		edit           func(*quizCase)
