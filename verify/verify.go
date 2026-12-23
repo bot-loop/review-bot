@@ -61,15 +61,40 @@ const (
 // MaxCounterexampleBytes는 무력화 뒤 반례의 한도다. finding.Validate가 지적의 반례에 거는 한도와 같다.
 const MaxCounterexampleBytes = 2000
 
-// 로그 줄에서 테스트 결과를 뜻하는 표기. go test, pytest, cargo test, TAP, 체크 표시를 쓰는 도구의 것이다.
-var (
-	failMark = regexp.MustCompile(`\b(?:FAIL|FAILED|not ok)\b|[✕✖✗✘×]`)
-	passMark = regexp.MustCompile(`\b(?:PASS|PASSED|ok)\b|[✓✔]`)
+const (
+	// pytestID는 pytest의 테스트 식별자다. 공백과 대괄호는 끝의 매개변수 자리에만 올 수 있다.
+	pytestID = `(?P<name>[^\s\[]+::[^\s\[]+(?:\[.*?\])?)`
+	// xdistPrefix는 pytest-xdist가 결과 앞에 붙이는 작업자와 진행률이다.
+	xdistPrefix = `(?:\[gw\d+\] \[ *\d+%\] )?`
 )
+
+// resultForms는 테스트 하나의 결과를 적는 로그 줄의 형식이다. 줄 전체와 맞아야 한다.
+// mark는 결과 표기, name은 테스트 식별자 전체의 자리다. 표기는 이름의 글자와 섞이지 않게 이 자리에서만 읽는다.
+var resultForms = []*regexp.Regexp{
+	// go test
+	regexp.MustCompile(`^--- (?P<mark>PASS|FAIL): (?P<name>\S+) \(\d+\.\d+s\)$`),
+	// pytest -v
+	regexp.MustCompile(`^` + pytestID + ` (?P<mark>PASSED|FAILED)(?: +\[ *\d+%\])?$`),
+	// pytest 요약, pytest-xdist. 메시지는 실패 줄에만 붙는다. 통과 줄은 끝까지가 식별자다.
+	regexp.MustCompile(`^` + xdistPrefix + `(?P<mark>PASSED) ` + pytestID + `$`),
+	regexp.MustCompile(`^` + xdistPrefix + `(?P<mark>FAILED) ` + pytestID + `(?: - .*)?$`),
+	// cargo test
+	regexp.MustCompile(`^test (?P<name>.+?)(?: - should panic)? \.\.\. (?P<mark>ok|FAILED)$`),
+	// TAP
+	regexp.MustCompile(`^(?P<mark>not ok|ok) +\d+ +(?:- +)?(?P<name>.+?)(?: +# time=\S+)?$`),
+	// 체크 표시를 쓰는 도구. 뒤에 걸린 시간이 붙을 수 있다.
+	regexp.MustCompile(`^(?P<mark>[✕✖✗✘×✓✔]) +(?P<name>.+?)(?: +(?:\(\d+(?:\.\d+)? ?m?s\)|\d+(?:\.\d+)?m?s))?$`),
+}
+
+// passMarks는 resultForms의 mark 가운데 통과를 뜻하는 것이다. 나머지는 실패다.
+var passMarks = []string{"PASS", "PASSED", "ok", "✓", "✔"}
+
+// skipDirective는 TAP의 건너뜀·할 일 표시다. 붙은 줄은 "ok"여도 통과가 아니고 "not ok"여도 실패가 아니다.
+var skipDirective = regexp.MustCompile(`(?i)(?:^|\s)#\s*(?:skip|todo)`)
 
 const (
 	maxEvidence = 20
-	// 이름이 이보다 짧으면 아무 로그 줄에나 들어 있다.
+	// 이보다 짧은 이름은 무엇을 가리키는지 알기 어려워 테스트 근거로 쓰지 않는다.
 	minTestNameBytes = 3
 )
 
@@ -226,24 +251,27 @@ func testHolds(t Test, want string, ref *TestRef) bool {
 		return false
 	}
 	line := strings.TrimSpace(ref.LogLine)
-	if line == "" || len(ref.Name) < minTestNameBytes || !strings.Contains(line, ref.Name) ||
-		lineOutcome(line, ref.Name) != want {
+	if len(ref.Name) < minTestNameBytes || lineOutcome(line, ref.Name) != want {
 		return false
 	}
 	return slices.ContainsFunc(strings.Split(t.LogTail, "\n"), func(l string) bool { return strings.TrimSpace(l) == line })
 }
 
-// lineOutcome은 로그 줄에 적힌 테스트 결과다. 이름에 든 낱말은 결과로 보지 않는다.
-// 결과가 없거나 통과와 실패가 함께 있으면 빈 값이다.
+// lineOutcome은 로그 줄이 적은 name의 결과다. 줄이 resultForms의 형식이 아니거나 그 줄의 테스트 식별자
+// 전체가 name과 다르면 빈 값이다.
 func lineOutcome(line, name string) string {
-	rest := strings.ReplaceAll(line, name, " ")
-	failed := failMark.MatchString(rest)
-	passed := passMark.MatchString(failMark.ReplaceAllString(rest, " ")) // "not ok"의 ok는 통과가 아니다
-	switch {
-	case failed && !passed:
+	for _, form := range resultForms {
+		m := form.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if id := m[form.SubexpIndex("name")]; id != name || skipDirective.MatchString(id) {
+			return ""
+		}
+		if slices.Contains(passMarks, m[form.SubexpIndex("mark")]) {
+			return testPassed
+		}
 		return testFailed
-	case passed && !failed:
-		return testPassed
 	}
 	return ""
 }
