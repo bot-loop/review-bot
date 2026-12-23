@@ -512,7 +512,8 @@ bash scripts/lint-workflows.sh
 - 못 함: 비율 30%와 분류별 5건이 맞는지. 라벨에 드는 시간을 재고 사람이 조정
 - 확인: `score followup`의 단위 테스트. 고정 git 저장소로 revert·같은 줄 수정·다른 줄 수정 구분, 14일·30일·90일 창의 경계와 판정
 - 확인: 이 저장소의 병합 PR 12건에 `FollowUps` 실행(시각만 창 뒤로 둠). squash 이력에서 오류 없이 끝남
-- 못 함: 14일·30일·90일이 실제로 지난 PR에 `score followup` 실행, 창이 끝난 뒤의 예약 실행
+- 확인: 머지 90일이 지난 공개 저장소(`spf13/cobra`)의 PR 6건에 `score followup --days 14·30·90` 실행. 오류 없이 끝났고 후보는 `same_lines` 1건
+- 못 함: 봇이 리뷰한 PR에 창이 끝난 뒤 `score followup` 실행, 예약 실행
 - 못 함: 30일·90일 채점을 주간 기록과 보고에 넣는 일. `score followup`의 결과 파일로만 나온다
 - 못 함: 수정 신호가 실제 fix PR을 잡는 비율. rebase 머지 저장소의 PR 목록 `merge_commit_sha` 대응
 - 못 함: 실제 모델 출력이 이 형식과 얼마나 맞는지(`bad_json`·`missing_field` 비율)
