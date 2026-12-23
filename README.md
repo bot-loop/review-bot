@@ -170,7 +170,7 @@ publish job의 `reviewbot plan --rules <폴더>`가 `rules/`를 읽어 적용한
 
 | 파일 | 값 |
 |---|---|
-| `rules/severity.yaml` | 경로 glob별 `max`·`min`. 위에서부터 처음 맞는 규칙 하나만 적용. `**`는 경로 조각 0개 이상. 빈 문자열 패턴은 오류 |
+| `rules/severity.yaml` | 경로 glob별 `max`·`min`. 위에서부터 처음 맞는 규칙 하나만 적용. `**`는 경로 조각 0개 이상. 빈 문자열이나 빈 조각(`a/`, `/a`, `a//b`)이 든 패턴은 오류 |
 | `rules/measure.yaml` | `followup.fix_titles`, `followup.fix_labels`. `score followup`이 읽는다. `sample.seed`·`percent`·`min_per_rule`은 `sample`이 읽는다(측정 전 임시값 1, 30, 5). 규칙 판 계산에 넣지 않는다 |
 | `rules/review.yaml` | `question.confidence_below`. 확신이 이 값 미만이면 질문형(측정 전 임시값 0.7). `duplicate.similarity_at_least`. 본문 유사도가 이 값 이상이면 중복 후보(임시값 0.6). `finder`, `verifier`는 모델 호출 한도. `publish.audience`는 표시 대상(`author`·`everyone`), `rerun.max_runs_per_pr`은 재리뷰 상한(임시값 5) |
 
