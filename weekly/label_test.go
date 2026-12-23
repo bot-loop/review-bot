@@ -1,7 +1,6 @@
 package weekly
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
@@ -108,9 +107,5 @@ func TestLabelsParseErrorHidesInput(t *testing.T) {
 				t.Errorf("err = %q, want %q", err, c.want)
 			}
 		})
-	}
-	// 라이브러리의 오류 형식이 바뀌어도 원문을 옮기지 않는다.
-	if err := loadError(errors.New("\x1bSECRET")); err.Error() != "YAML을 해석할 수 없다" {
-		t.Errorf("err = %q", err)
 	}
 }

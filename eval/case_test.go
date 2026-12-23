@@ -137,6 +137,25 @@ func TestLoadRejects(t *testing.T) {
 	}
 }
 
+// 정답 사례는 PR로 들어온다. 문구 전체를 비교해 키와 값이 나오지 않는지 본다.
+func TestLoadParseErrorHidesInput(t *testing.T) {
+	for _, file := range []string{caseFile, expectedFile} {
+		for _, c := range []struct{ name, in, want string }{
+			{"key", `"\eSECRETKEY": 1`, "1번째 줄: 모르는 키가 있다"},
+			{"value", `version: "\eSECRETVALUE"`, "1번째 줄: 값의 형식이 맞지 않는다"},
+		} {
+			t.Run(file+"_"+c.name, func(t *testing.T) {
+				root, dir := copyCase(t)
+				write(t, filepath.Join(dir, file), c.in)
+				want := "사례 " + filepath.Base(dir) + ": " + file + ": " + c.want
+				if _, err := Load(root); err == nil || err.Error() != want {
+					t.Errorf("err = %q, want %q", err, want)
+				}
+			})
+		}
+	}
+}
+
 func TestLoadMissingDir(t *testing.T) {
 	_, err := Load(filepath.Join(t.TempDir(), "none"))
 	if pathErr := (*fs.PathError)(nil); !errors.As(err, &pathErr) {

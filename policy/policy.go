@@ -8,11 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
-
-	"go.yaml.in/yaml/v4"
 
 	"github.com/bot-loop/review-bot/finding"
+	"github.com/bot-loop/review-bot/internal/strictyaml"
 )
 
 // 규칙 파일 이름.
@@ -163,9 +161,8 @@ func loadFile(dir, name string, v any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := yaml.Load(data, v, yaml.WithKnownFields()); err != nil {
-		// 해석 오류는 여러 줄이라 한 줄로 만든다.
-		return nil, fmt.Errorf("%s: %s", name, strings.Join(strings.Fields(err.Error()), " "))
+	if err := strictyaml.Load(data, v); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	return data, nil
 }

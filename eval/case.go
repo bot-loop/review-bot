@@ -15,9 +15,8 @@ import (
 	"slices"
 	"strings"
 
-	"go.yaml.in/yaml/v4"
-
 	"github.com/bot-loop/review-bot/finding"
+	"github.com/bot-loop/review-bot/internal/strictyaml"
 )
 
 // 사례 폴더의 파일 이름.
@@ -216,9 +215,8 @@ func loadYAML(dir, name string, v any) error {
 	if err != nil {
 		return err
 	}
-	if err := yaml.Load(data, v, yaml.WithKnownFields()); err != nil {
-		// 해석 오류는 여러 줄이라 한 줄로 만든다.
-		return fmt.Errorf("%s: %s", name, strings.Join(strings.Fields(err.Error()), " "))
+	if err := strictyaml.Load(data, v); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
 }
