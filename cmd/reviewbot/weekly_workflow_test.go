@@ -157,6 +157,9 @@ case "$1 $2" in
   printf '%s' "$GH_PRS" | jq -r "$2" ;;
 "pr create") [ -z "$GH_FAIL_CREATE" ] || exit 1 ;;
 "api repos/o/r/git/ref/heads/main") echo abc123 ;;
+"api repos/o/r/contents/docs/proposals?ref=abc123")
+  [ -z "$GH_FAIL_LIST" ] || exit 1
+  [ "$3" = --jq ] && printf '%s' "${GH_PROPOSALS:-[]}" | jq -r "$4" ;;
 esac
 `
 
@@ -192,14 +195,18 @@ func matching(requests []string, part string) []string {
 const otherPRs = `GH_PRS=[{"number":3,"headRefName":"feat/x"}]`
 
 func TestOpenProposalWritesOnlyProposalFile(t *testing.T) {
-	requests, body, err := openProposal(t, otherPRs)
+	// 다른 주의 문서나 이름이 비슷한 파일은 막지 않는다.
+	requests, body, err := openProposal(t, otherPRs,
+		`GH_PROPOSALS=[{"name":"README.md"},{"name":"2026-W48.md"},{"name":"old-2026-W50.md"},{"name":"2026-W50_md"}]`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writes := matching(requests, "contents/")
-	if len(writes) != 1 || !strings.HasPrefix(writes[0], "api --method PUT repos/o/r/contents/docs/proposals/2026-W50.md ") ||
-		!strings.Contains(writes[0], "branch=reviewbot/proposal-2026-W50") {
-		t.Errorf("파일 요청 = %q", writes)
+	// 첫 요청은 main의 문서 목록 읽기이고 쓰기는 하나뿐이다.
+	files := matching(requests, "contents/")
+	if len(files) != 2 || files[0] != "api repos/o/r/contents/docs/proposals?ref=abc123 --jq .[].name" ||
+		!strings.HasPrefix(files[1], "api --method PUT repos/o/r/contents/docs/proposals/2026-W50.md ") ||
+		!strings.Contains(files[1], "branch=reviewbot/proposal-2026-W50") {
+		t.Errorf("파일 요청 = %q", files)
 	}
 	if got := readSource(t, body+".b64"); got != base64.StdEncoding.EncodeToString([]byte("# 개선안\n")) {
 		t.Errorf("내용 = %q", got)
@@ -217,6 +224,28 @@ func TestOpenProposalSkipsWhenOpen(t *testing.T) {
 	}
 	if len(requests) != 1 {
 		t.Errorf("열린 PR이 있는데 요청이 더 있다: %q", requests)
+	}
+}
+
+// 그 주의 제안 문서가 main에 있으면 덮어쓰지 않고 브랜치도 만들지 않는다.
+func TestOpenProposalSkipsWhenDocumentExists(t *testing.T) {
+	requests, _, err := openProposal(t, otherPRs, `GH_PROPOSALS=[{"name":"README.md"},{"name":"2026-W50.md"}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Concat(matching(requests, "--method"), matching(requests, "pr create")); len(got) != 0 {
+		t.Errorf("쓰기 요청 = %q", got)
+	}
+}
+
+// 문서 목록을 읽지 못하면 없는 것으로 보지 않고 실패한다.
+func TestOpenProposalFailsWhenListFails(t *testing.T) {
+	requests, _, err := openProposal(t, otherPRs, "GH_FAIL_LIST=1")
+	if err == nil {
+		t.Error("목록을 읽지 못했는데 종료 코드가 0이다")
+	}
+	if got := slices.Concat(matching(requests, "--method"), matching(requests, "pr create")); len(got) != 0 {
+		t.Errorf("쓰기 요청 = %q", got)
 	}
 }
 

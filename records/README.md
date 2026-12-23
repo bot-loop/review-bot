@@ -4,4 +4,4 @@
 
 - 지적 본문은 담지 않는다
 - 이 저장소는 공개다. 공개해도 되는 저장소의 기록만 올린다. 비공개 저장소의 기록은 비공개 사본에서 다룬다
-- 기록을 만드는 `collect` 명령은 아직 없다(#17)
+- 기록은 `scripts/fetch-week.sh`로 받은 파일을 `reviewbot collect`에 넣어 만든다. 순서는 [docs/reports/README.md](../docs/reports/README.md)
