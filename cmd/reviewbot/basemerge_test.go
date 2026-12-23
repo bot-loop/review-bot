@@ -198,6 +198,38 @@ func TestGateBaseMergeWithChange(t *testing.T) {
 	}
 }
 
+// 서브모듈 충돌을 한쪽으로 고른 병합은 내용을 견줄 수 없어 리뷰를 실행한다.
+func TestGateBaseMergeSubmoduleConflict(t *testing.T) {
+	r := newRepo(t)
+	// 서브모듈이 가리킬 커밋 셋이다.
+	var subs []string
+	for _, body := range []string{"0\n", "1\n", "2\n"} {
+		subs = append(subs, r.commit(map[string]string{"s.txt": body}))
+	}
+	r.git("checkout", "-q", "--orphan", "main")
+	r.git("rm", "-rqf", ".")
+	// 빈 폴더가 있어야 뒤의 add -A가 gitlink를 지우지 않는다.
+	if err := os.Mkdir(filepath.Join(r.dir, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	point := func(sha string) string {
+		r.git("update-index", "--add", "--cacheinfo", "160000,"+sha+",sub")
+		r.git("commit", "-q", "-m", "c")
+		return r.git("rev-parse", "HEAD")
+	}
+	point(subs[0])
+	r.git("checkout", "-q", "-b", "feature")
+	c := mergeCase{fixtureRepo: r, reviewed: point(subs[1])}
+	r.git("checkout", "-q", "main")
+	c.base = point(subs[2])
+	r.git("checkout", "-q", "feature")
+
+	// merge-tree는 p1 쪽을 남기므로 p2 쪽을 골라야 차이에 sub가 나온다.
+	r.git("update-index", "--cacheinfo", "160000,"+subs[2]+",sub")
+	tree := r.git("write-tree")
+	c.expectRun(r.git("commit-tree", "-p", c.reviewed, "-p", c.base, "-m", "c", tree))
+}
+
 func TestGateSplitConflictsMarkers(t *testing.T) {
 	const open, mid, end = "<<<<<<< p1\n", "=======\n", ">>>>>>> p2\n"
 	for name, tc := range map[string]struct {

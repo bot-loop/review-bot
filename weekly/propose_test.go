@@ -275,6 +275,43 @@ func ordered(t *testing.T, s string, parts ...string) {
 	}
 }
 
+// 근거 지적은 기록을 읽은 순서와 관계없이 저장소, PR 번호 순서다.
+func TestProposeEvidenceOrder(t *testing.T) {
+	recs, _ := twoWeeks()
+	recs[1].PRs = nil
+	var labels []Label
+	add := func(week int, repository string, number int) {
+		f := Finding{ID: fmt.Sprintf("%016x", len(labels)+1), Category: "style", Severity: finding.SeverityHigh, Grade: verify.Grades[0]}
+		merged := testWeek.Add(week - 1).Start().Add(time.Hour)
+		recs[week].PRs = append(recs[week].PRs,
+			PR{Repository: repository, PRNumber: number, MergedAt: merged, Findings: []Finding{f}})
+		labels = append(labels, Label{Repository: repository, PRNumber: number, FindingID: f.ID, Label: record.FalsePositive})
+	}
+	add(0, "example/zoo", 1)
+	add(0, "example/repo", 10)
+	for n := 20; n < 27; n++ {
+		add(1, "example/repo", n)
+	}
+	add(1, "example/repo", 2)
+
+	p := Propose(testWeek, recs, []LabelFile{{Week: testWeek, Labels: labels}}, thresholds, nil)
+	if len(p.Proposals) != 1 {
+		t.Fatalf("proposal = %+v", p)
+	}
+	var got []string
+	for _, e := range p.Proposals[0].Evidence {
+		got = append(got, e.PR)
+	}
+	want := []string{"example/repo#2", "example/repo#10"}
+	for n := 20; n < 27; n++ {
+		want = append(want, fmt.Sprintf("example/repo#%d", n))
+	}
+	want = append(want, "example/zoo#1")
+	if !slices.Equal(got, want) {
+		t.Errorf("근거 순서 = %v, want %v", got, want)
+	}
+}
+
 func TestProposalOmitsPaths(t *testing.T) {
 	p := propose(nil, lowPrecision)
 	data, err := json.Marshal(p)
