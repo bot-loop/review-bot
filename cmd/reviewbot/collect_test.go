@@ -6,6 +6,7 @@ import (
 	"os"
 	stdexec "os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -38,6 +39,8 @@ func newCollectCase(t *testing.T) *collectCase {
 	t.Helper()
 	r := scoretest.New(t)
 	at := collectMergedAt
+	// 머지 커밋의 부모까지만 받은 clone도 얕은 clone이 되게 앞선 커밋을 하나 둔다.
+	r.Commit(at.AddDate(0, 0, -4), map[string]*string{"base.go": scoretest.Text("base")})
 	r.Commit(at.AddDate(0, 0, -3), map[string]*string{"a.go": scoretest.Text("one")})
 	r.Git(at, "checkout", "--quiet", "-b", "pr")
 	review := r.Commit(at.AddDate(0, 0, -2), map[string]*string{"a.go": scoretest.Text("one", "bad")})
@@ -369,6 +372,114 @@ func TestReadyAtUsesLastReadyEvent(t *testing.T) {
 	}
 }
 
+// shallow는 --repo를 리뷰한 커밋이 없는 얕은 clone으로 바꾼다.
+func (c *collectCase) shallow() {
+	c.t.Helper()
+	clone := filepath.Join(c.t.TempDir(), "clone")
+	c.repo.Git(collectNow, "clone", "--quiet", "--depth", "3", "--single-branch", "--branch", "main",
+		"file://"+c.repo.Dir, clone)
+	c.repo.Dir = clone
+	if got := c.repo.Git(collectNow, "rev-parse", "--is-shallow-repository"); got != "true" {
+		c.t.Fatalf("얕은 clone이 아니다: %s", got)
+	}
+}
+
+// 리뷰한 커밋이 없는 얕은 clone에서 다시 실행해도 앞선 실행의 채점 값은 남는다.
+func TestCollectKeepsScoresOnShallowClone(t *testing.T) {
+	c := newCollectCase(t)
+	first := c.record(collectNow).PRs[0]
+	c.shallow()
+	pr := c.record(collectNow).PRs[0]
+	if f := pr.Findings[0]; !isTrue(f.Applied) || !isTrue(f.Outdated) {
+		t.Errorf("지적 = applied %+v, outdated %+v", f.Applied, f.Outdated)
+	}
+	if h := pr.Human[0]; !isTrue(h.Applied) || !isTrue(h.Outdated) {
+		t.Errorf("사람 댓글 = applied %+v, outdated %+v", h.Applied, h.Outdated)
+	}
+	if !reflect.DeepEqual(pr, first) {
+		a, _ := json.Marshal(first)
+		b, _ := json.Marshal(pr)
+		t.Errorf("다시 만든 기록이 다르다:\n%s\n%s", a, b)
+	}
+}
+
+// 커밋이 있으면 기존 값이 아니라 다시 잰 값을 적는다.
+func TestCollectRescoresWhenCommitPresent(t *testing.T) {
+	c := newCollectCase(t)
+	c.record(collectNow)
+	writeTestFile(t, c.out, strings.ReplaceAll(readSource(t, c.out), `"value": true`, `"value": false`))
+	if strings.Contains(readSource(t, c.out), `"value": true`) {
+		t.Fatal("기록의 값을 바꾸지 못했다")
+	}
+	pr := c.record(collectNow).PRs[0]
+	if f := pr.Findings[0]; !isTrue(f.Applied) || !isTrue(f.Outdated) || !isTrue(pr.Human[0].Applied) || !isTrue(pr.Human[0].Outdated) {
+		t.Errorf("PR = %+v", pr)
+	}
+}
+
+// 자리를 찾은 지적은 이번 값이 맞다. 찾지 못한 지적만 같은 후보의 앞선 값에서 가져온다.
+func TestKeepCoveredOnlyUnlocated(t *testing.T) {
+	old := &score.Followup{Candidates: []score.Candidate{{ID: "miss-1", CoveredBy: []string{"aa", "bb"}}}}
+	cur := &score.Followup{Candidates: []score.Candidate{
+		{ID: "miss-1", CoveredBy: []string{"dd"}}, {ID: "miss-2", CoveredBy: []string{}},
+	}}
+	keepCovered(old, cur, map[string]bool{"aa": false, "bb": true, "cc": true})
+	if got := cur.Candidates[0].CoveredBy; !slices.Equal(got, []string{"bb", "dd"}) {
+		t.Errorf("같은 후보 = %v", got)
+	}
+	if got := cur.Candidates[1].CoveredBy; len(got) != 0 {
+		t.Errorf("새 후보 = %v", got)
+	}
+}
+
+// 앞선 값이 없으면 커밋 없음은 그대로 판정 불가로 적는다.
+func TestCollectRecordsMissingReviewCommit(t *testing.T) {
+	c := newCollectCase(t)
+	c.shallow()
+	pr := c.record(collectNow).PRs[0]
+	for _, d := range []*weekly.Decision{pr.Findings[0].Applied, pr.Findings[0].Outdated, pr.Human[0].Applied, pr.Human[0].Outdated} {
+		if d == nil || d.Value != nil || d.Undecidable != score.ReasonCommitMissing {
+			t.Errorf("채점 = %+v", d)
+		}
+	}
+}
+
+// pulls.json에 없는 PR은 다시 채점할 수 없다. 채점이 덜 끝났으면 실패하고 기록을 그대로 둔다.
+func TestCollectRejectsUnfinishedPRMissingFromInput(t *testing.T) {
+	for name, days := range map[string]int{"outdated와 followup 전": 6, "followup 전": 8} {
+		t.Run(name, func(t *testing.T) {
+			c := newCollectCase(t)
+			c.record(collectMergedAt.AddDate(0, 0, days))
+			before := readSource(t, c.out)
+			c.write("pulls.json", `[[]]`)
+			code, stderr := c.run(collectNow)
+			checkFailure(t, code, exitInput, "", stderr, "PR 7")
+			if readSource(t, c.out) != before {
+				t.Error("기록이 바뀌었다")
+			}
+		})
+	}
+}
+
+func TestCollectKeepsFinishedPRMissingFromInput(t *testing.T) {
+	c := newCollectCase(t)
+	first := c.record(collectNow)
+	c.write("pulls.json", `[[]]`)
+	if got := c.record(collectNow); !reflect.DeepEqual(got, first) {
+		t.Errorf("기록 = %+v", got)
+	}
+}
+
+// 작성자 우선 표시에서는 봇의 리뷰 댓글이 없다. 봇 지적은 artifact의 result.json으로 채점한다.
+func TestCollectScoresFindingsWithoutReviewComments(t *testing.T) {
+	c := newCollectCase(t)
+	c.write("pr-7/comments.json", `[]`)
+	pr := c.record(collectNow).PRs[0]
+	if len(pr.Human) != 0 || len(pr.Findings) != 1 || !isTrue(pr.Findings[0].Applied) || !isTrue(pr.Findings[0].Outdated) {
+		t.Errorf("PR = %+v", pr)
+	}
+}
+
 // fetchWeek는 script를 셸로 쓰는 가짜 gh를 PATH에 두고 fetch-week.sh를 실행한다.
 func fetchWeek(t *testing.T, script, out string) ([]byte, error) {
 	t.Helper()
@@ -432,6 +543,28 @@ esac
 	}
 	if msg, err := fetchWeek(t, script, out); err == nil {
 		t.Errorf("이미 있는 출력 폴더에 썼다: %s", msg)
+	}
+}
+
+// 페이지를 넘기는 사이 같은 PR이나 artifact가 두 번 올 수 있다.
+func TestFetchWeekSkipsDuplicates(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "week")
+	msg, err := fetchWeek(t, `case "$*" in
+*"pulls?"*) echo '[[{"number":7,"merged_at":"2026-01-08T00:00:00Z"}],[{"number":7,"merged_at":"2026-01-08T00:00:00Z"}]]' ;;
+*/artifacts?*) a='{"artifacts":[{"id":1,"expired":false,"created_at":"2026-01-06T00:00:00Z","workflow_run":{"repository_id":1,"head_repository_id":1}}]}'
+  echo "[$a,$a]" ;;
+*/zip) echo zip ;;
+*) echo '[[]]' ;;
+esac
+`, out)
+	if err != nil {
+		t.Fatalf("%v: %s", err, msg)
+	}
+	if got := readSource(t, filepath.Join(out, "numbers")); got != "7\n" {
+		t.Errorf("PR 번호 = %q", got)
+	}
+	if got := readSource(t, filepath.Join(out, "pr-7", "ids")); got != "1 1767657600\n" {
+		t.Errorf("artifact = %q", got)
 	}
 }
 

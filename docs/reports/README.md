@@ -26,6 +26,8 @@ reviewbot report --week 2026-W52 --records records --labels labels --out docs/re
 
 - `collect`와 `report`는 끝난 주만 받는다
 - `collect`는 7일 뒤, 14일 뒤에 다시 실행해 `null`로 남은 채점을 채운다. 기존 기록의 지적은 artifact가 만료돼도(30일) 남는다
+- clone에 리뷰한 커밋이 없으면 기존 채점을 그대로 둔다. 처음 채점하는 지적은 `commit_missing`이 되므로 PR head를 fetch한 clone을 쓴다
+- 채점이 덜 끝난 기존 PR이 `pulls.json`에 없다는 오류가 나면 같은 base 브랜치로 `fetch-week.sh`를 다시 실행한다
 - PR head를 fetch하지 않으면 squash 머지한 PR의 `applied_before_merge`가 `commit_missing`(판정 불가)이 된다
 - 놓침 후보의 라벨은 14일 창이 닫힌 뒤에 생긴다. 창이 닫히기 전에 `sample`을 실행했으면 후보 항목을 손으로 더한다
 - 공식 보고는 주의 끝 + 14일 뒤에 만든다. 그 전에 만들면 「창 진행 중」에 개수가 나온다

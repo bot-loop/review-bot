@@ -157,6 +157,7 @@ func readOldRecord(path string, week weekly.Week) (weekly.Record, int, error) {
 }
 
 // collect는 old에 이 저장소의 그 주 머지 PR을 합친다. 다른 저장소의 PR과 입력에 없는 PR은 그대로 둔다.
+// 입력에 없는 이 저장소의 PR은 다시 채점할 수 없어, 채점이 덜 끝났으면 실패한다.
 func collect(ctx context.Context, a collectArgs, old weekly.Record, now time.Time) (weekly.Record, int, error) {
 	none := weekly.Record{}
 	data, code, err := readLimited(filepath.Join(a.in, "pulls.json"), maxPullsBytes)
@@ -177,17 +178,26 @@ func collect(ctx context.Context, a collectArgs, old weekly.Record, now time.Tim
 	for _, pr := range old.PRs {
 		prs[key(pr.Repository, pr.PRNumber)] = pr
 	}
+	fetched := map[string]bool{}
 	// 페이지를 넘기는 사이 갱신된 PR은 두 번 올 수 있다. 번호로 덮어써 하나만 남는다.
 	for _, p := range slices.Concat(pages...) {
 		if p.MergedAt == nil || weekly.WeekOf(*p.MergedAt) != a.week {
 			continue
 		}
 		k := key(a.repository, p.Number)
-		pr, code, err := collectPR(ctx, a, p, pulls, prs[k].Findings, now)
+		fetched[k] = true
+		pr, code, err := collectPR(ctx, a, p, pulls, prs[k], now)
 		if err != nil {
 			return none, code, fmt.Errorf("PR %d: %w", p.Number, err)
 		}
 		prs[k] = pr
+	}
+
+	for _, pr := range old.PRs {
+		// followup의 14일 창이 가장 늦게 닫힌다. followup이 있으면 다른 채점도 끝났다.
+		if pr.Repository == a.repository && !fetched[key(pr.Repository, pr.PRNumber)] && pr.Followup == nil {
+			return none, exitInput, fmt.Errorf("PR %d: 기록에 채점이 덜 끝난 채 있는데 pulls.json의 이 주 머지 목록에 없다", pr.PRNumber)
+		}
 	}
 
 	rec := weekly.Record{Version: weekly.RecordVersion, Week: a.week.String(), PRs: []weekly.PR{}}
@@ -200,8 +210,9 @@ func collect(ctx context.Context, a collectArgs, old weekly.Record, now time.Tim
 	return rec, exitOK, nil
 }
 
-// collectPR은 PR 하나의 기록을 만든다. kept는 기존 기록의 지적이다. artifact가 만료돼도 남는다.
-func collectPR(ctx context.Context, a collectArgs, p weekPull, pulls []score.Pull, kept []weekly.Finding, now time.Time) (weekly.PR, int, error) {
+// collectPR은 PR 하나의 기록을 만든다. old는 기존 기록의 같은 PR이고 없으면 빈 값이다.
+// 기존 지적은 artifact가 만료돼도 남는다.
+func collectPR(ctx context.Context, a collectArgs, p weekPull, pulls []score.Pull, old weekly.PR, now time.Time) (weekly.PR, int, error) {
 	none := weekly.PR{}
 	if p.User == nil || p.CreatedAt.IsZero() {
 		return none, exitInput, errors.New("pulls.json에 user나 created_at이 없다")
@@ -232,9 +243,9 @@ func collectPR(ctx context.Context, a collectArgs, p weekPull, pulls []score.Pul
 	pr := weekly.PR{
 		Repository: a.repository, PRNumber: p.Number, MergeSHA: p.MergeCommitSHA, MergedAt: p.MergedAt.UTC(),
 		ReadyAt: ready, FirstHumanReviewAt: firstHumanReview(reviews, p.User.Login, ready, *p.MergedAt),
-		Findings: earliestFindings(append(slices.Clone(kept), found...)), Human: []weekly.HumanComment{},
+		Findings: earliestFindings(append(slices.Clone(old.Findings), found...)), Human: []weekly.HumanComment{},
 	}
-	if err := scorePR(ctx, a, &pr, human, pulls, now); err != nil {
+	if err := scorePR(ctx, a, &pr, old, human, pulls, now); err != nil {
 		return none, exitInput, err
 	}
 	return pr, exitOK, nil
@@ -336,8 +347,39 @@ func firstHumanReview(reviews []prReview, author string, ready, merged time.Time
 	return &at
 }
 
+// keepScored는 이번 clone에 리뷰한 커밋이 없을 때 앞선 실행의 값을 남긴다.
+func keepScored(old, cur *weekly.Decision) *weekly.Decision {
+	if old != nil && cur != nil && cur.Undecidable == score.ReasonCommitMissing {
+		return old
+	}
+	return cur
+}
+
+// keepCovered는 이번에 자리를 찾지 못한 지적(unlocated)을 앞선 실행의 covered_by대로 남긴다.
+// 빼면 지적이 덮은 후속 변경이 놓침으로 바뀐다.
+func keepCovered(old, cur *score.Followup, unlocated map[string]bool) {
+	if old == nil {
+		return
+	}
+	for i := range cur.Candidates {
+		c := &cur.Candidates[i]
+		for _, prev := range old.Candidates {
+			if prev.ID != c.ID {
+				continue
+			}
+			for _, id := range prev.CoveredBy {
+				if unlocated[id] {
+					c.CoveredBy = append(c.CoveredBy, id)
+				}
+			}
+		}
+		slices.Sort(c.CoveredBy)
+	}
+}
+
 // scorePR은 지적과 사람 댓글을 채점해 pr에 적는다. 창이 안 끝난 채점만 null로 두고 다른 오류는 실패다.
-func scorePR(ctx context.Context, a collectArgs, pr *weekly.PR, human []score.Item, pulls []score.Pull, now time.Time) error {
+// pr.Findings에 남은 값과 old의 값은 커밋이 없어 다시 재지 못할 때 그대로 둔다.
+func scorePR(ctx context.Context, a collectArgs, pr *weekly.PR, old weekly.PR, human []score.Item, pulls []score.Pull, now time.Time) error {
 	// 지적이 0건이어도 입력은 있으므로 covered_by는 null이 아니라 []이다.
 	bot := []score.Item{}
 	for _, f := range pr.Findings {
@@ -365,12 +407,21 @@ func scorePR(ctx context.Context, a collectArgs, pr *weekly.PR, human []score.It
 		}
 		return x, y
 	}
+	unlocated := map[string]bool{}
 	for i := range pr.Findings {
-		pr.Findings[i].Applied, pr.Findings[i].Outdated = decisions(i)
+		f := &pr.Findings[i]
+		unlocated[f.ID] = applied.Scores[i].Undecidable == score.ReasonCommitMissing
+		x, y := decisions(i)
+		f.Applied, f.Outdated = keepScored(f.Applied, x), keepScored(f.Outdated, y)
+	}
+	before := map[string]weekly.HumanComment{}
+	for _, c := range old.Human {
+		before[c.ID] = c
 	}
 	for i, h := range human {
-		c := weekly.HumanComment{ID: h.ID}
-		c.Applied, c.Outdated = decisions(len(bot) + i)
+		x, y := decisions(len(bot) + i)
+		prev := before[h.ID]
+		c := weekly.HumanComment{ID: h.ID, Applied: keepScored(prev.Applied, x), Outdated: keepScored(prev.Outdated, y)}
 		pr.Human = append(pr.Human, c)
 	}
 
@@ -382,6 +433,7 @@ func scorePR(ctx context.Context, a collectArgs, pr *weekly.PR, human []score.It
 	case err != nil:
 		return err
 	default:
+		keepCovered(old.Followup, &followup, unlocated)
 		pr.Followup = &followup
 	}
 	return nil
