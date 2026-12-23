@@ -60,11 +60,11 @@ type target struct {
 }
 
 // DecodeLabels는 주 w의 라벨 파일을 읽고 그 주의 기록 rec과 대조한다.
-// 라벨 파일은 PR 작성자가 쓰는 글이라 오류 문구에 값을 옮기지 않는다. 해석 오류만 예외로 한 줄로 만든다.
+// 라벨 파일은 PR 작성자가 쓰는 글이라 오류 문구에 키와 값을 옮기지 않는다.
 func DecodeLabels(data []byte, w Week, rec Record) (LabelFile, error) {
 	var doc labelDoc
 	if err := yaml.Load(data, &doc, yaml.WithKnownFields()); err != nil {
-		return LabelFile{}, errors.New(strings.Join(strings.Fields(err.Error()), " "))
+		return LabelFile{}, loadError(err)
 	}
 	if doc.Version == nil || *doc.Version != LabelVersion {
 		return LabelFile{}, fmt.Errorf("version은 %d이어야 한다", LabelVersion)
@@ -134,6 +134,54 @@ func DecodeLabels(data []byte, w Week, rec Record) (LabelFile, error) {
 		out.Labels = append(out.Labels, l)
 	}
 	return out, nil
+}
+
+// loadError는 YAML 해석 오류를 줄 번호와 종류로만 바꾼다. 라이브러리의 문구에는 입력의 키와 값이 섞인다.
+func loadError(err error) error {
+	var many *yaml.LoadErrors
+	var one *yaml.LoadError
+	var list []*yaml.LoadError
+	switch {
+	case errors.As(err, &many):
+		list = many.Errors
+	case errors.As(err, &one):
+		list = []*yaml.LoadError{one}
+	default:
+		return errors.New("YAML을 해석할 수 없다")
+	}
+	msgs := make([]string, len(list))
+	for i, e := range list {
+		msgs[i] = loadErrorKind(e)
+		// 라이브러리가 줄을 모르면 0이다.
+		if e.Mark.Line > 0 {
+			msgs[i] = fmt.Sprintf("%d번째 줄: %s", e.Mark.Line, msgs[i])
+		}
+	}
+	return errors.New(strings.Join(msgs, "; "))
+}
+
+// loadErrorKind는 해석 오류의 종류다. resolver와 constructor 단계는 종류를 나눈 필드가 없어 라이브러리가 붙인 앞머리로 고른다.
+func loadErrorKind(e *yaml.LoadError) string {
+	switch e.Stage {
+	case yaml.ReaderStage:
+		return "쓸 수 없는 문자가 있다"
+	case yaml.ScannerStage, yaml.ParserStage:
+		return "YAML 문법이 맞지 않는다"
+	case yaml.ComposerStage:
+		return "앵커나 별칭이 잘못됐다"
+	}
+	for _, k := range []struct{ prefix, kind string }{
+		{"field ", "모르는 키가 있다"},
+		{"mapping key ", "같은 키가 둘이다"},
+		{"cannot construct ", "값의 형식이 맞지 않는다"},
+		{"yaml: no documents", "문서가 없다"},
+		{"yaml: expected single document", "문서가 둘 이상이다"},
+	} {
+		if strings.HasPrefix(e.Message, k.prefix) {
+			return k.kind
+		}
+	}
+	return "YAML을 해석할 수 없다"
 }
 
 // targetsOf는 기록의 PR과, (PR, id)로 찾는 라벨 대상이다.
