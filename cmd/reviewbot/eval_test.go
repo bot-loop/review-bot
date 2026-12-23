@@ -321,6 +321,22 @@ func TestEvalUsageErrors(t *testing.T) {
 	}
 }
 
+// api_key_env에 키 값을 적으면 설정 검사에서 멈춘다. 환경 변수 조회까지 가지 않고 값도 옮기지 않는다.
+func TestEvalRejectsKeyAsEnvName(t *testing.T) {
+	c := newEvalCase(t)
+	dir := filepath.Join(c.dir, "configs")
+	text := readSource(t, filepath.Join(dir, "b.yaml"))
+	if !strings.Contains(text, evalKeyEnv) {
+		t.Fatalf("%q가 없다", evalKeyEnv)
+	}
+	writeFile(t, dir, "b.yaml", strings.Replace(text, evalKeyEnv, "sk-secret-value", 1))
+	got := c.eval(t, "--include-drafts")
+	want := "b.yaml: version(1), name, provider, model, prompt, rules, api_key_env(환경 변수 이름)가 모두 있어야 한다\n"
+	if got.code != exitInput || got.stderr != want {
+		t.Errorf("code=%d stderr=%q, want %q", got.code, got.stderr, want)
+	}
+}
+
 func TestEvalDraftsOnly(t *testing.T) {
 	got := newEvalCase(t).eval(t)
 	if got.code != 1 || len(got.client.Requests) != 0 || got.stderr != "쓸 수 있는 사례가 없다(초안 2건)\n" {

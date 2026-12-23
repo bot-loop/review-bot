@@ -434,3 +434,18 @@ esac
 		t.Errorf("이미 있는 출력 폴더에 썼다: %s", msg)
 	}
 }
+
+// 받을 artifact가 없어도 이미 있는 출력 폴더에는 쓰지 않는다.
+func TestFetchWeekRefusesExistingOutput(t *testing.T) {
+	out := t.TempDir()
+	msg, err := fetchWeek(t, `case "$*" in
+*"pulls?"*) echo '[[{"number":7,"merged_at":"2026-01-08T00:00:00Z"}]]' ;;
+*/artifacts?*) echo '[{"artifacts":[]}]' ;;
+*) echo '[[]]' ;;
+esac
+`, out)
+	if err == nil {
+		t.Errorf("이미 있는 출력 폴더에 썼다: %s", msg)
+	}
+	assertNoFile(t, filepath.Join(out, "pulls.json"))
+}

@@ -434,3 +434,43 @@ func TestPulls(t *testing.T) {
 		}
 	}
 }
+
+// 줄 번호가 같아도 다른 파일의 지적은 후보 줄을 덮은 것이 아니다.
+func TestFollowupCoveredByOtherFileSameLine(t *testing.T) {
+	r := scoretest.New(t)
+	lns := lines("f", 10)
+	r.Commit(t0, map[string]*string{"f": text(lns...), "g": text(lines("g", 10)...)})
+	pr := insert(4, "a", "b")(lns)
+	merge := r.CommitMessage(merged, prTitle, map[string]*string{"f": text(pr...)})
+	r.CommitMessage(merged.Add(time.Hour), "fix: x", map[string]*string{"f": edit(pr, set(5, "x"))})
+
+	got := followMain(t, r, merge, []Item{item("same-file", Bot, merge, "f", 5, 5), item("other-file", Bot, merge, "g", 5, 5)})
+	if len(got.Candidates) != 1 || !slices.Equal(got.Candidates[0].CoveredBy, []string{"same-file"}) {
+		t.Errorf("candidates = %+v", got.Candidates)
+	}
+}
+
+// 지적 자리는 리뷰한 커밋의 줄 번호라 머지 커밋의 줄로 옮긴 뒤 견준다.
+func TestFollowupCoveredByShiftedFinding(t *testing.T) {
+	r := scoretest.New(t)
+	lns := lines("f", 10)
+	base := r.Commit(t0, map[string]*string{"f": text(lns...)})
+	r.Git(t0, "checkout", "--quiet", "-b", "pr")
+	first := insert(4, "a", "b")(lns)
+	review := r.Commit(t0, map[string]*string{"f": text(first...)})
+	// 리뷰 뒤에 파일 앞에 두 줄이 들어가 a, b가 5-6번에서 7-8번으로 밀린다.
+	pr := insert(0, "h1", "h2")(first)
+	r.Commit(t0, map[string]*string{"f": text(pr...)})
+	r.Git(t0, "checkout", "--quiet", "main")
+	r.Git(merged, "merge", "--quiet", "--no-ff", "-m", prTitle, "pr")
+	merge := r.Git(merged, "rev-parse", "HEAD")
+	r.CommitMessage(merged.Add(time.Hour), "fix: x", map[string]*string{"f": edit(pr, set(7, "x"))})
+
+	got := followMain(t, r, merge, []Item{
+		item("shifted-onto", Bot, review, "f", 5, 5),
+		item("shifted-away", Bot, review, "f", 7, 7), // 머지 커밋에서는 9번 줄
+	})
+	if got.BeforeSHA != base || len(got.Candidates) != 1 || !slices.Equal(got.Candidates[0].CoveredBy, []string{"shifted-onto"}) {
+		t.Errorf("before = %s, candidates = %+v", got.BeforeSHA, got.Candidates)
+	}
+}

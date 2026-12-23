@@ -63,6 +63,7 @@ func TestRecordRejects(t *testing.T) {
 		{"grade", `"grade": "unverified"`, `"grade": "sure"`, "grade"},
 		{"path_newline", `"path": "pkg/a.go",`, `"path": "pkg/a.go\nlabels: []",`, "path"},
 		{"line_range", `"end_line": 12,`, `"end_line": 9,`, "줄 범위"},
+		{"start_line_zero", `"start_line": 10,`, `"start_line": 0,`, "줄 범위"},
 		{"followup_sha", `"observed_sha": "4444444444444444444444444444444444444444"`, `"observed_sha": ""`, "커밋 형식"},
 		{"candidate_id", `"miss-fedcba9876543210"`, `"fedcba9876543210"`, "candidates[1]"},
 		{"duplicate_candidate", `"miss-fedcba9876543210"`, `"miss-0123456789abcdef"`, "candidates[1]"},
