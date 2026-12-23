@@ -255,6 +255,69 @@ func TestJudgeEvidenceLimit(t *testing.T) {
 	}
 }
 
+// 인용 길이의 합이 10000바이트를 넘게 되는 근거만 버린다. 버린 근거는 지적을 뒷받침하지 못하지만, 파일과 다르면 전체가 실패다.
+func TestJudgeQuoteLimit(t *testing.T) {
+	fit, over := strings.Repeat("a", 10000), strings.Repeat("b", 10001)
+	file := []string{"package a", fit, "func F() {", over, "return"}
+	quote := func(n int) Evidence { return Evidence{Line: n, Quote: file[n-1]} }
+	short, wrong := quote(5), Evidence{Line: 4, Quote: over + "b"}
+	for name, c := range map[string]struct {
+		in, kept []Evidence
+		line     int // 지적이 가리킨 줄
+		grade    Grade
+		reason   GradeReason
+	}{
+		"limit":           {[]Evidence{quote(2)}, []Evidence{quote(2)}, 2, ConfirmedBySource, ""},
+		"over":            {[]Evidence{quote(4)}, nil, 4, Unverified, ReasonEvidenceMismatch},
+		"over_then_short": {[]Evidence{quote(4), short}, []Evidence{short}, 5, ConfirmedBySource, ""},
+		"over_touches":    {[]Evidence{quote(4), short}, []Evidence{short}, 4, Unverified, ReasonEvidenceMismatch},
+		"over_wrong":      {[]Evidence{wrong, short}, []Evidence{short}, 5, Unverified, ReasonEvidenceMismatch},
+		"sum":             {[]Evidence{short, quote(2)}, []Evidence{short}, 5, ConfirmedBySource, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := finding.Finding{ID: target.ID, StartLine: c.line, EndLine: c.line}
+			v := Judge(f, file, Test{}, Claim{Evidence: c.in, Claim: "supports"})
+			expect(t, v, c.grade, c.reason)
+			if !slices.Equal(v.Evidence, c.kept) {
+				t.Errorf("근거 %d개를 남김, want %d", len(v.Evidence), len(c.kept))
+			}
+		})
+	}
+}
+
+// 이름과 로그 줄의 합이 2000바이트를 넘으면 테스트 근거를 버린다. 확인은 소스 등급으로, 반증은 질문으로 내려간다.
+func TestJudgeTestRefLimit(t *testing.T) {
+	const frame = len("--- FAIL:  (0.00s)")
+	for _, c := range []struct {
+		name  string
+		bytes int
+		kept  bool
+	}{{"limit", 2000, true}, {"over", 2002, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			name := strings.Repeat("T", (c.bytes-frame)/2)
+			fail, pass := "--- FAIL: "+name+" (0.00s)", "--- PASS: "+name+" (0.00s)"
+			if len(name)+len(fail) != c.bytes {
+				t.Fatalf("입력이 %d바이트다", len(name)+len(fail))
+			}
+			supported, refuted := claim("supports"), claim("contradicts")
+			supported.Test = &TestRef{Name: name, LogLine: fail}
+			refuted.Test = &TestRef{Name: name, LogLine: pass}
+			up := Judge(target, lines, Test{Status: "failed", LogTail: fail}, supported)
+			down := Judge(target, lines, Test{Status: "passed", LogTail: pass}, refuted)
+			if c.kept {
+				expect(t, up, ConfirmedByTest, "")
+				expect(t, down, RefutedByTest, "")
+			} else {
+				expect(t, up, ConfirmedBySource, "")
+				expect(t, down, Unverified, ReasonSourceRefutation)
+			}
+			if (up.Test != nil) != c.kept || (down.Test != nil) != c.kept {
+				t.Errorf("테스트 근거를 남김 = %t, %t, want %t", up.Test != nil, down.Test != nil, c.kept)
+			}
+		})
+	}
+}
+
 const okClaim = `{"evidence":[{"line":4,"quote":"q"}],"counterexample":"","test":{"name":"T","log_line":"l"},"claim":"supports"}`
 
 func TestJudgeDecodeClaim(t *testing.T) {

@@ -94,6 +94,10 @@ var skipDirective = regexp.MustCompile(`(?i)(?:^|\s)#\s*(?:skip|todo)`)
 
 const (
 	maxEvidence = 20
+	// 근거 인용 길이의 합과 테스트 이름·로그 줄 길이의 합의 한도다. 응답은 32KiB까지 받지만 U+2028처럼 JSON에서
+	// 두 배로 늘어나는 글자가 있어, 한도가 없으면 판정 20건으로 artifact 항목 한도 1MiB를 넘는다.
+	maxEvidenceBytes = 10000
+	maxTestRefBytes  = 2000
 	// 이보다 짧은 이름은 무엇을 가리키는지 알기 어려워 테스트 근거로 쓰지 않는다.
 	minTestNameBytes = 3
 )
@@ -196,26 +200,26 @@ func decodeStrict(data []byte, v any) error {
 // Judge는 주장 하나를 파일 내용과 테스트 결과에 대조해 등급을 정한다. lines는 지적한 파일의 줄이다.
 // 주장 하나만 받으므로 여러 모델의 동의 수는 등급에 들어가지 않는다.
 func Judge(f finding.Finding, lines []string, t Test, c Claim) Verdict {
-	v := Verdict{ID: f.ID, Grade: Unverified, Evidence: c.Evidence, Test: c.Test}
-	if v.Evidence == nil || len(v.Evidence) > maxEvidence {
-		v.Evidence = []Evidence{} // 한도를 넘긴 근거는 남기지 않는다
+	v := Verdict{ID: f.ID, Grade: Unverified, Evidence: withinLimit(c.Evidence)}
+	if c.Test != nil && len(c.Test.Name)+len(c.Test.LogLine) <= maxTestRefBytes {
+		v.Test = c.Test
 	}
 	// 무력화로 길어질 수 있어 그 뒤에 잰다.
 	if s, _ := finding.Sanitize(c.Counterexample); len(s) <= MaxCounterexampleBytes {
 		v.Counterexample = s
 	}
 
-	source := sourceHolds(f, lines, c.Evidence)
+	source := sourceHolds(f, lines, c.Evidence, v.Evidence)
 	switch {
 	case c.Claim != supports && c.Claim != contradicts:
 		v.Reason = ReasonUnclear
 	case !source:
 		v.Reason = ReasonEvidenceMismatch
-	case c.Claim == supports && testHolds(t, testFailed, c.Test):
+	case c.Claim == supports && testHolds(t, testFailed, v.Test):
 		v.Grade = ConfirmedByTest
 	case c.Claim == supports:
 		v.Grade = ConfirmedBySource
-	case testHolds(t, testPassed, c.Test):
+	case testHolds(t, testPassed, v.Test):
 		v.Grade = RefutedByTest
 	default:
 		v.Reason = ReasonSourceRefutation
@@ -223,12 +227,27 @@ func Judge(f finding.Finding, lines []string, t Test, c Claim) Verdict {
 	return v
 }
 
-// sourceHolds는 근거의 모든 줄이 파일과 같고 한 줄 이상이 지적이 가리킨 곳인지 본다.
-func sourceHolds(f finding.Finding, lines []string, evidence []Evidence) bool {
-	if len(evidence) == 0 || len(evidence) > maxEvidence {
-		return false
+// withinLimit은 판정에 남길 근거다. 개수가 한도를 넘으면 모두 버리고, 인용 길이의 합이 한도를 넘게 되는 근거는
+// 자르지 않고 그 근거만 버린다.
+func withinLimit(evidence []Evidence) []Evidence {
+	kept := []Evidence{}
+	if len(evidence) > maxEvidence {
+		return kept
 	}
-	touches := false
+	size := 0
+	for _, e := range evidence {
+		if size+len(e.Quote) > maxEvidenceBytes {
+			continue
+		}
+		size += len(e.Quote)
+		kept = append(kept, e)
+	}
+	return kept
+}
+
+// sourceHolds는 근거의 모든 줄이 파일과 같고, 그 가운데 남긴 근거(kept) 한 줄 이상이 지적이 가리킨 곳인지 본다.
+// 길이 때문에 버린 근거도 파일과 다르면 실패다.
+func sourceHolds(f finding.Finding, lines []string, evidence, kept []Evidence) bool {
 	for _, e := range evidence {
 		if e.Line < 1 || e.Line > len(lines) {
 			return false
@@ -237,11 +256,10 @@ func sourceHolds(f finding.Finding, lines []string, evidence []Evidence) bool {
 		if quote == "" || quote != strings.TrimSpace(lines[e.Line-1]) {
 			return false
 		}
-		if (e.Line >= f.StartLine && e.Line <= f.EndLine) || slices.Contains(f.EvidenceLines, e.Line) {
-			touches = true
-		}
 	}
-	return touches
+	return slices.ContainsFunc(kept, func(e Evidence) bool {
+		return (e.Line >= f.StartLine && e.Line <= f.EndLine) || slices.Contains(f.EvidenceLines, e.Line)
+	})
 }
 
 // testHolds는 test job이 want 상태이고, 옮긴 로그 줄이 로그에 있으며, 그 줄이 이름 붙은 테스트의
