@@ -21,6 +21,7 @@ const (
 	followPR    = 7
 	prTitle     = "Add feature (#7)"
 	windowAfter = FollowupWindow + time.Hour
+	day         = 24 * time.Hour
 )
 
 var fixInput = FollowupInput{
@@ -210,7 +211,7 @@ func TestFollowUps(t *testing.T) {
 			if c.pulls != nil {
 				in.Pulls = c.pulls(shas)
 			}
-			got, err := FollowUps(context.Background(), target(r.Dir, merge), in, merged.Add(windowAfter))
+			got, err := FollowUps(context.Background(), target(r.Dir, merge), in, merged.Add(windowAfter), FollowupWindow)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -272,48 +273,137 @@ func followMain(t *testing.T, r *scoretest.Repo, merge string, items []Item) Fol
 	t.Helper()
 	in := fixInput
 	in.Ref, in.Items = "main", items
-	got, err := FollowUps(context.Background(), target(r.Dir, merge), in, merged.Add(windowAfter))
+	got, err := FollowUps(context.Background(), target(r.Dir, merge), in, merged.Add(windowAfter), FollowupWindow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return got
 }
 
+// followupWindows는 창마다 기대하는 Score 이름이다.
+var followupWindows = []struct {
+	name   string
+	window time.Duration
+}{
+	{"revert_or_fix_within_14d", 14 * day},
+	{"revert_or_fix_within_30d", 30 * day},
+	{"revert_or_fix_within_90d", 90 * day},
+}
+
 func TestFollowupWindow(t *testing.T) {
+	for _, w := range followupWindows {
+		for name, c := range map[string]struct {
+			at   time.Duration
+			want bool
+		}{
+			"창 끝 정각":   {w.window, true},
+			"창 끝 1초 뒤": {w.window + time.Second, false},
+		} {
+			t.Run(w.name+"/"+name, func(t *testing.T) {
+				r, _, merge, pr := onePR(t)
+				fix := r.CommitMessage(merged.Add(c.at), "fix: x", map[string]*string{"f": edit(pr, set(5, "x"))})
+				in := fixInput
+				in.Ref = "main"
+				got, err := FollowUps(context.Background(), target(r.Dir, merge), in, merged.Add(w.window+time.Hour), w.window)
+				if err != nil {
+					t.Fatal(err)
+				}
+				observed := merge
+				if c.want {
+					observed = fix
+				}
+				if got.Name != w.name || got.Value == nil || *got.Value != c.want || got.ObservedSHA != observed {
+					t.Errorf("%s value=%v observed=%s, want %s %v %s", got.Name, got.Value, got.ObservedSHA, w.name, c.want, observed)
+				}
+			})
+		}
+	}
+}
+
+// 같은 이력이라도 창마다 판정이 다르다.
+func TestFollowupLateCorrection(t *testing.T) {
+	fix := func(pr []string) *string { return edit(pr, set(5, "x")) }
 	for name, c := range map[string]struct {
-		at   time.Duration
-		want bool
+		at      time.Duration
+		message string
+		file    func([]string) *string
+		want    [3]string // 14일, 30일, 90일
 	}{
-		"정확히 14일": {FollowupWindow, true},
-		"14일과 1초": {FollowupWindow + time.Second, false},
+		"20일 뒤 수정":       {20 * day, "fix: x", fix, [3]string{"false", "true", "true"}},
+		"60일 뒤 수정":       {60 * day, "fix: x", fix, [3]string{"false", "false", "true"}},
+		"60일 뒤 신호 없는 변경": {60 * day, "x", fix, [3]string{"false", "false", "false"}},
+		"60일 뒤 파일 삭제":    {60 * day, "x", func([]string) *string { return nil }, [3]string{"false", "false", "untracked"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, _, merge, pr := onePR(t)
-			fix := r.CommitMessage(merged.Add(c.at), "fix: x", map[string]*string{"f": edit(pr, set(5, "x"))})
-			got := followMain(t, r, merge, nil)
-			observed := merge
-			if c.want {
-				observed = fix
-			}
-			if got.Value == nil || *got.Value != c.want || got.ObservedSHA != observed {
-				t.Errorf("value=%v observed=%s, want %v %s", got.Value, got.ObservedSHA, c.want, observed)
+			r.CommitMessage(merged.Add(c.at), c.message, map[string]*string{"f": c.file(pr)})
+			in := fixInput
+			in.Ref = "main"
+			for i, w := range followupWindows {
+				rep, err := FollowUps(context.Background(), target(r.Dir, merge), in, merged.Add(91*day), w.window)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := string(rep.Undecidable)
+				if rep.Value != nil {
+					got += fmt.Sprint(*rep.Value)
+				}
+				if got != c.want[i] {
+					t.Errorf("%s = %s, want %s", w.name, got, c.want[i])
+				}
 			}
 		})
 	}
 }
 
-func TestFollowupTooEarly(t *testing.T) {
+// 창 안의 커밋보다 앞에 있는 교정은 커밋 시각이 창 밖이어도 창 안의 교정이다.
+func TestFollowupClockSkew(t *testing.T) {
+	for name, at := range map[string]time.Duration{
+		"머지보다 이른 시각":  -time.Hour,
+		"창 끝보다 늦은 시각": FollowupWindow + time.Hour,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _, merge, pr := onePR(t)
+			r.CommitMessage(merged.Add(at), "fix: x", map[string]*string{"f": edit(pr, set(5, "x"))})
+			last := r.CommitMessage(merged.Add(day), "other", map[string]*string{"other": text("x")})
+			got := followMain(t, r, merge, nil)
+			if got.ObservedSHA != last || len(got.Candidates) != 1 || !got.Candidates[0].CommittedAt.Equal(merged.Add(at)) ||
+				got.Value == nil || !*got.Value {
+				t.Errorf("%+v", got)
+			}
+		})
+	}
+}
+
+func TestFollowupUnknownWindow(t *testing.T) {
 	r, _, merge, _ := onePR(t)
 	in := fixInput
 	in.Ref = "main"
-	_, err := FollowUps(context.Background(), target(r.Dir, merge), in, merged.Add(FollowupWindow-time.Second))
-	if !errors.Is(err, ErrWindowOpen) {
-		t.Errorf("err = %v", err)
+	for _, window := range []time.Duration{0, 7 * day, 30*day + time.Second} {
+		if got, err := FollowUps(context.Background(), target(r.Dir, merge), in, merged.Add(91*day), window); err == nil {
+			t.Errorf("창 %s를 받았다: %+v", window, got)
+		}
 	}
-	if _, err := FollowUps(context.Background(), target(r.Dir, merge), in, merged.Add(FollowupWindow)); err != nil {
-		t.Errorf("창이 막 끝남: %v", err)
+}
+
+func TestFollowupTooEarly(t *testing.T) {
+	r, _, merge, pr := onePR(t)
+	in := fixInput
+	in.Ref = "main"
+	// 교정이 이미 있어도 창이 끝나기 전에는 채점하지 않는다.
+	r.CommitMessage(merged.Add(time.Hour), "fix: x", map[string]*string{"f": edit(pr, set(5, "x"))})
+	for _, w := range followupWindows {
+		for _, now := range []time.Duration{w.window - time.Second, w.window} {
+			_, err := FollowUps(context.Background(), target(r.Dir, merge), in, merged.Add(now), w.window)
+			if !errors.Is(err, ErrWindowOpen) || !strings.HasPrefix(err.Error(), fmt.Sprintf("%d일 창이", w.window/day)) {
+				t.Errorf("%s, 머지 %s 뒤: err = %v", w.name, now, err)
+			}
+		}
+		if _, err := FollowUps(context.Background(), target(r.Dir, merge), in, merged.Add(w.window+time.Second), w.window); err != nil {
+			t.Errorf("%s, 창이 막 끝남: %v", w.name, err)
+		}
 	}
-	_, err = Outdated(context.Background(), target(r.Dir, merge), "main", merged.Add(Window-time.Second), nil)
+	_, err := Outdated(context.Background(), target(r.Dir, merge), "main", merged.Add(Window-time.Second), nil)
 	if !errors.Is(err, ErrWindowOpen) || !strings.HasPrefix(err.Error(), "7일 창이 아직 끝나지 않았다(2026-") {
 		t.Errorf("err = %v", err)
 	}
@@ -330,11 +420,11 @@ func TestFollowupNotFirstParent(t *testing.T) {
 
 	in := fixInput
 	in.Ref = "main"
-	_, err := FollowUps(context.Background(), target(r.Dir, side), in, merged.Add(windowAfter))
+	_, err := FollowUps(context.Background(), target(r.Dir, side), in, merged.Add(windowAfter), FollowupWindow)
 	if err == nil || !strings.Contains(err.Error(), "first-parent") {
 		t.Errorf("err = %v", err)
 	}
-	if _, err := FollowUps(context.Background(), target(r.Dir, top), in, merged.Add(windowAfter)); err != nil {
+	if _, err := FollowUps(context.Background(), target(r.Dir, top), in, merged.Add(windowAfter), FollowupWindow); err != nil {
 		t.Error(err)
 	}
 }
@@ -350,7 +440,7 @@ func TestFollowupBefore(t *testing.T) {
 	in.Ref = "main"
 	run := func(before string) (Followup, error) {
 		in.Before = before
-		return FollowUps(context.Background(), target(r.Dir, last), in, merged.Add(windowAfter))
+		return FollowUps(context.Background(), target(r.Dir, last), in, merged.Add(windowAfter), FollowupWindow)
 	}
 	got, err := run("")
 	if err != nil || got.BeforeSHA != first || got.Value == nil || *got.Value {
