@@ -63,6 +63,14 @@ func designTableTests(section string) []string {
 	return names
 }
 
+func TestDesignTableTests(t *testing.T) {
+	const section = "| 안전장치 | `max` | `TestA/x`(`/y`), `TestB`, `/z/<경우>` |\n- `TestOutside`\n| `/tmp` | `record` |\n"
+	want := []string{"TestA/x", "TestA/y", "TestB", "TestB/z/<경우>"}
+	if got := designTableTests(section); !slices.Equal(got, want) {
+		t.Errorf("designTableTests = %q, want %q", got, want)
+	}
+}
+
 // unmergedTests는 #21의 B가 더할 테스트다. B가 병합되지 않아 코드에 없다. 생기면 실패하므로 그때 지운다.
 var unmergedTests = []string{
 	"TestReviewWorkflowModelStepsGated",
@@ -88,13 +96,9 @@ func goTest(t *testing.T, args ...string) string {
 // declaredTests는 패키지에 선언된 테스트 함수 이름이다.
 func declaredTests(t *testing.T, pkg string) []string {
 	t.Helper()
-	// 자식 프로세스가 읽는 파일은 테스트 캐시가 모른다. 여기서 읽어 테스트 이름이 바뀌면 다시 실행되게 한다.
-	files, err := filepath.Glob(filepath.Join("../..", pkg, "*_test.go"))
-	if err != nil {
+	// 자식 프로세스가 읽는 파일은 테스트 캐시가 모른다. 폴더를 열어 두면 안의 파일이 바뀔 때 다시 실행된다.
+	if _, err := os.ReadDir(filepath.Join("../..", pkg)); err != nil {
 		t.Fatal(err)
-	}
-	for _, file := range files {
-		readSource(t, file)
 	}
 	return strings.Fields(goTest(t, "-list", "^Test", pkg))
 }
