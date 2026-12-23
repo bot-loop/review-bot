@@ -453,7 +453,9 @@ reviewbot quiz score --quiz <quiz.json> --pull pull.json --comments comments.jso
 - 결과는 `quiz.json`(버린 이유별 개수 포함)과, 남은 문항이 있을 때 댓글 본문 `quiz.md`다. 정답과 근거 줄은 `<details>` 안에만 있다
 - `quiz.json`은 정답을 담는다. artifact로 올리면 읽기 권한자가 볼 수 있다
 - `score`: `github-actions[bot]`이 단 퀴즈 댓글 뒤에 PR 작성자가 처음 쓴 `/quiz 1C 2A` 댓글만 `quiz_attempted`, `quiz_correct`로 채점한다. 고친 답은 정답으로 세지 않는다
+- 답 앞에 작성자가 고친 댓글이 있으면 그 댓글이 첫 답이었는지 알 수 없어 `quiz_correct`를 모두 `edited`(판정 불가)로 둔다. 답과 관계없는 댓글을 고쳐도 같다
 - `<details>`를 펼쳤는지는 GitHub에서 잴 수 없다. 답을 보기 전에 풀었는지 알 수 없어 정답률은 상한값으로 읽는다
+- 첫 답 댓글을 지우고 다시 답한 것도 가려내지 못한다. 지운 댓글은 댓글 목록에 없다
 - 종료 코드: `generate`는 0 완료, 1 입력 해석 불가·모델 실패, 2 사용법·파일 입출력(`quiz.yaml` 없음, 이미 있는 `--out` 포함). `score`는 0 완료(틀린 답 포함), 1 입력 해석 불가, 2 사용법·파일 입출력
 
 ## 검증
