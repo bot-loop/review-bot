@@ -143,6 +143,8 @@ func TestJudgeTestLineOutcome(t *testing.T) {
 		{"parse::empty", "test parse::empty ... ok FAIL", none},
 		{"reads", "log ok 3 - reads", none},
 		{"reads", "log ✓ reads", none},
+		// 메시지에 든 소문자 ok는 결과가 아니다(#54).
+		{"TestX", "a_test.go:9: TestX: ok = false", none},
 		// 테스트 하나의 결과가 아닌 줄.
 		{"example.com/pkg", "ok  \texample.com/pkg\t0.10s", none},
 		{"example.com/pkg", "FAIL\texample.com/pkg\t0.10s", none},
