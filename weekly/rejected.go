@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"go.yaml.in/yaml/v4"
+	"github.com/bot-loop/review-bot/internal/strictyaml"
 )
 
 // RejectionVersion은 거절 기록 파일의 version 값이다.
@@ -25,14 +25,14 @@ type Rejection struct {
 }
 
 // DecodeRejections는 docs/proposals/rejected.yaml을 읽는다.
-// 해석 오류를 뺀 오류 문구에는 파일의 값을 옮기지 않는다.
+// 오류 문구에는 파일의 키와 값을 옮기지 않는다.
 func DecodeRejections(data []byte) ([]Rejection, error) {
 	var doc struct {
 		Version  *int         `yaml:"version"`
 		Rejected []*Rejection `yaml:"rejected"`
 	}
-	if err := yaml.Load(data, &doc, yaml.WithKnownFields()); err != nil {
-		return nil, errors.New(strings.Join(strings.Fields(err.Error()), " "))
+	if err := strictyaml.Load(data, &doc); err != nil {
+		return nil, err
 	}
 	if doc.Version == nil || *doc.Version != RejectionVersion {
 		return nil, fmt.Errorf("version은 %d이어야 한다", RejectionVersion)

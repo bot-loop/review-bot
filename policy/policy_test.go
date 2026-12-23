@@ -59,9 +59,9 @@ func TestLoadRejects(t *testing.T) {
 	cases := []struct {
 		name, severity, review, want string
 	}{
-		{"severity_unknown_key", noSeverityRules + "extra: 1\n", goodReview, "extra"},
-		{"severity_unknown_rule_key", rule(`{paths: ["a"], max: low, mix: low}`), goodReview, "mix"},
-		{"severity_duplicate_key", noSeverityRules + "version: 1\n", goodReview, "version"},
+		{"severity_unknown_key", noSeverityRules + "extra: 1\n", goodReview, "3번째 줄: 모르는 키"},
+		{"severity_unknown_rule_key", rule(`{paths: ["a"], max: low, mix: low}`), goodReview, "3번째 줄: 모르는 키"},
+		{"severity_duplicate_key", noSeverityRules + "version: 1\n", goodReview, "3번째 줄: 같은 키"},
 		{"severity_two_documents", noSeverityRules + "---\n" + noSeverityRules, goodReview, severityFile},
 		{"severity_empty_file", "", goodReview, severityFile},
 		{"severity_type", "version: 1\nrules: 3\n", goodReview, severityFile},
@@ -78,8 +78,8 @@ func TestLoadRejects(t *testing.T) {
 		{"no_paths", rule(`{max: low}`), goodReview, "paths"},
 		{"glob_open_bracket", rule(`{paths: ["a["], max: low}`), goodReview, "glob"},
 		{"glob_trailing_escape", rule(`{paths: ['ok/a\'], max: low}`), goodReview, "glob"},
-		{"review_unknown_key", noSeverityRules, goodReview + "extra: 1\n", "extra"},
-		{"review_duplicate_key", noSeverityRules, goodReview + "version: 1\n", "version"},
+		{"review_unknown_key", noSeverityRules, goodReview + "extra: 1\n", "모르는 키"},
+		{"review_duplicate_key", noSeverityRules, goodReview + "version: 1\n", "같은 키"},
 		{"review_two_documents", noSeverityRules, goodReview + "---\n" + goodReview, reviewFile},
 		{"review_no_version", noSeverityRules, "question:\n  confidence_below: 0.7\n", "version"},
 		{"review_version_2", noSeverityRules, "version: 2\nquestion:\n  confidence_below: 0.7\n", "version"},
@@ -90,8 +90,7 @@ func TestLoadRejects(t *testing.T) {
 		{"threshold_nan", noSeverityRules, review(".nan"), "0~1"},
 		{"threshold_type", noSeverityRules, review("high"), reviewFile},
 		{"empty_glob", rule(`{paths: [""], max: low}`), goodReview, "빈 패턴"},
-		// 해석 오류에 인용되는 값의 줄바꿈도 한 줄이 되어야 한다.
-		{"multiline_value", `version: "a\nb"` + "\n", goodReview, "!!str `a b`"},
+		{"multiline_value", `version: "a\nb"` + "\n", goodReview, "1번째 줄: 값의 형식"},
 		{"review_no_duplicate", noSeverityRules, question("0.7"), "similarity_at_least"},
 		{"review_no_similarity", noSeverityRules, question("0.7") + "duplicate: {}\n", "similarity_at_least"},
 		{"similarity_zero", noSeverityRules, duplicate("0"), "1 이하"},
@@ -128,6 +127,23 @@ func TestLoadRejects(t *testing.T) {
 			var pathErr *fs.PathError
 			if errors.As(err, &pathErr) || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "\n") {
 				t.Errorf("err = %q, want %q를 담은 한 줄", err, c.want)
+			}
+		})
+	}
+}
+
+// 규칙 파일도 PR 작성자가 쓸 수 있다. 문구 전체를 비교해 키와 값이 나오지 않는지 본다.
+func TestLoadParseErrorHidesInput(t *testing.T) {
+	const key, value = `"\eSECRETKEY": 1`, `version: "\eSECRETVALUE"`
+	for _, c := range []struct{ name, severity, review, want string }{
+		{"severity_key", key, goodReview, "severity.yaml: 1번째 줄: 모르는 키가 있다"},
+		{"severity_value", value, goodReview, "severity.yaml: 1번째 줄: 값의 형식이 맞지 않는다"},
+		{"review_key", noSeverityRules, key, "review.yaml: 1번째 줄: 모르는 키가 있다"},
+		{"review_value", noSeverityRules, value, "review.yaml: 1번째 줄: 값의 형식이 맞지 않는다"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := Load(rulesDir(t, c.severity, c.review)); err == nil || err.Error() != c.want {
+				t.Errorf("err = %q, want %q", err, c.want)
 			}
 		})
 	}
