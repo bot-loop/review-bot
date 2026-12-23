@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -276,6 +277,28 @@ func TestQuizScoreClosedWithoutAnswer(t *testing.T) {
 	code, stdout, _ := exec(t, quizScoreArgs(t, scoreQuizJSON, pull, scoreComments("LGTM"))...)
 	if code != 0 || !strings.Contains(stdout, `"value": false`) || !strings.Contains(stdout, `"answer_comment": null`) {
 		t.Errorf("code=%d stdout=%s", code, stdout)
+	}
+}
+
+// 첫 답 댓글을 다른 글로 고친 뒤 정답을 새로 달아도 점수가 되지 않는다.
+func TestQuizScoreRetryAfterEditedAnswer(t *testing.T) {
+	comments := strings.Replace(scoreComments("/quiz 1B"), `{"id":123,`,
+		`{"id":122,"user":{"login":"dev","type":"User"},"body":"LGTM","created_at":"2000-01-01T00:00:00Z","updated_at":"2000-01-01T00:01:00Z"},{"id":123,`, 1)
+	code, stdout, stderr := exec(t, quizScoreArgs(t, scoreQuizJSON, scorePull, comments)...)
+	if code != 0 || stderr != "" {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	var got quiz.Result
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatal(err)
+	}
+	attempted := true
+	want := []quiz.Entry{
+		{Name: "quiz_attempted", Value: &attempted},
+		{Name: "quiz_correct", Question: 1, Undecidable: quiz.ReasonEdited},
+	}
+	if !reflect.DeepEqual(got.Scores, want) {
+		t.Errorf("stdout = %s", stdout)
 	}
 }
 

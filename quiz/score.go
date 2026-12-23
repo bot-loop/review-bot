@@ -62,6 +62,7 @@ type Entry struct {
 }
 
 // Score는 PR 작성자의 첫 답을 채점한다. comments는 작성 순서다.
+// 고친 댓글의 원래 글은 알 수 없다. 작성자가 첫 답이나 그 앞의 댓글을 고쳤으면 그 답은 판정 불가다.
 func Score(q Quiz, author string, closed bool, comments []Comment) Result {
 	res := Result{Version: Version, HeadSHA: q.HeadSHA}
 	start := slices.IndexFunc(comments, func(c Comment) bool {
@@ -71,24 +72,32 @@ func Score(q Quiz, author string, closed bool, comments []Comment) Result {
 		res.Scores = []Entry{undecided(scoreAttempted, 0, ReasonNoQuizComment)}
 		return res
 	}
+	edited := false
 	for _, c := range comments[start+1:] {
 		line := firstLine(c.Body)
 		// 다음 퀴즈 뒤의 답은 그 퀴즈의 것이다.
 		if fromBot(c) && markerRe.MatchString(line) {
 			break
 		}
-		if c.Login != author || !answerRe.MatchString(line) {
+		if c.Login != author {
+			continue
+		}
+		edited = edited || !c.UpdatedAt.Equal(c.CreatedAt)
+		if !answerRe.MatchString(line) {
 			continue
 		}
 		res.AnswerComment = &c.ID
 		res.Scores = append([]Entry{decided(scoreAttempted, 0, true)},
-			grade(q.Questions, line, !c.UpdatedAt.Equal(c.CreatedAt))...)
+			grade(q.Questions, line, edited)...)
 		return res
 	}
-	if closed {
-		res.Scores = []Entry{decided(scoreAttempted, 0, false)}
-	} else {
+	switch {
+	case !closed:
 		res.Scores = []Entry{undecided(scoreAttempted, 0, ReasonPROpen)}
+	case edited:
+		res.Scores = []Entry{undecided(scoreAttempted, 0, ReasonEdited)}
+	default:
+		res.Scores = []Entry{decided(scoreAttempted, 0, false)}
 	}
 	return res
 }

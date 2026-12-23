@@ -133,3 +133,44 @@ func TestQuizScoreIgnoresForgedMarker(t *testing.T) {
 		t.Errorf("구간 끊기: %s", scores(t, got))
 	}
 }
+
+// 고친 댓글의 원래 글은 알 수 없다. 첫 답이었을 수 있어 그 뒤의 답을 채점하지 않는다.
+func TestQuizScoreAfterEditedComment(t *testing.T) {
+	edit := func(c Comment) Comment {
+		c.UpdatedAt = testTime.Add(time.Second)
+		return c
+	}
+	start := quizComment(1, testHead)
+	erased := edit(comment(2, testAuthor, "LGTM"))
+	retry := comment(3, testAuthor, "/quiz 1C 2B")
+	const graded, notGraded = "attempted=true correct#1=true correct#2=true", "attempted=true correct#1=null/edited correct#2=null/edited"
+	cases := map[string]struct {
+		closed   bool
+		comments []Comment
+		want     string
+		answer   int64 // 0이면 답 댓글 없음
+	}{
+		"retry":                  {false, []Comment{start, erased, retry}, notGraded, 3},
+		"retry_closed":           {true, []Comment{start, erased, retry}, notGraded, 3},
+		"retry_after_plain":      {false, []Comment{start, erased, comment(4, testAuthor, "확인함"), retry}, notGraded, 3},
+		"no_retry_closed":        {true, []Comment{start, erased}, "attempted=null/edited", 0},
+		"no_retry_open":          {false, []Comment{start, erased}, "attempted=null/pr_open", 0},
+		"unedited_comment":       {false, []Comment{start, comment(2, testAuthor, "LGTM"), retry}, graded, 3},
+		"other_author":           {false, []Comment{start, edit(comment(2, "other", "LGTM")), retry}, graded, 3},
+		"edited_before_quiz":     {false, []Comment{erased, start, retry}, graded, 3},
+		"edited_after_answer":    {false, []Comment{start, retry, erased}, graded, 3},
+		"edited_after_next_quiz": {true, []Comment{start, quizComment(4, strings.Repeat("b", 40)), erased}, "attempted=false", 0},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := scoreQuizOf(c.closed, c.comments...)
+			var answer int64
+			if got.AnswerComment != nil {
+				answer = *got.AnswerComment
+			}
+			if s := scores(t, got); s != c.want || answer != c.answer {
+				t.Errorf("answer_comment = %d, scores = %s, want %d, %s", answer, s, c.answer, c.want)
+			}
+		})
+	}
+}
