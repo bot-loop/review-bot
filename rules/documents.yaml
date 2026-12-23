@@ -1,0 +1,12 @@
+# 문서 대조의 대상과 한도. 위에서부터 처음 맞는 종류 하나만 적용. 측정 전 임시값
+version: 1
+kinds:
+  - kind: design
+    paths: ["**/docs/design/**/*.md", "**/docs/designs/**/*.md", "**/docs/rfc/**/*.md", "**/docs/decisions/**/*.md"]
+  - kind: incident
+    paths: ["**/docs/incidents/**/*.md", "**/docs/postmortems/**/*.md"]
+max_documents: 5
+max_document_bytes: 262144
+max_input_bytes: 524288
+max_output_tokens: 16000
+timeout_seconds: 600

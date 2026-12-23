@@ -34,20 +34,21 @@
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
 | `.github/workflows/weekly.yml` | 주간 개선 PR 워크플로 | 있음. 기록이 없어 지금은 `no_records` |
 | `.github/workflows/review.yml` | 재사용 리뷰 워크플로(test·analyze·publish job 분리) | 있음. 연결한 모델 제공자가 없어 analyze job은 실패 |
-| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `gate`, `score`, `collect`, `sample`, `labels`, `report`, `propose`, `eval`, `quiz generate`, `quiz score` | 있음 |
-| `finding/` | 지적 형식과 검사 | 있음 |
+| `cmd/reviewbot/` | 검사·게시·채점·평가 CLI. 지금은 `validate`, `record`, `context`, `analyze`, `verify`, `plan`, `gate`, `score`, `collect`, `sample`, `labels`, `report`, `propose`, `eval`, `quiz generate`, `quiz score`, `doccheck` | 있음 |
+| `finding/` | 지적 형식과 검사, 비밀값 가림 | 있음 |
 | `model/` | 모델 호출 인터페이스, 실행 기록 형식, 테스트용 가짜. 제공자 어댑터는 계획 | 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span`·`record.Run` 생성과 파일 기록 | 있음 |
 | `verify/` | 검증 주장을 네 등급으로 판정 | 있음 |
-| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도, 후속 변경의 수정 신호, 라벨 표본 설정, 개선안 문턱, 이해 확인 문제의 문항 수와 호출 한도, 표시 대상, 재리뷰 상한 | 있음 |
+| `rules/` | 심각도 상한·하한, 질문형 문턱, 중복 유사도, 지적·검증 모델 호출 한도, 후속 변경의 수정 신호, 라벨 표본 설정, 개선안 문턱, 이해 확인 문제의 문항 수와 호출 한도, 표시 대상, 재리뷰 상한, 지침과 대조할 문서의 경로와 한도, 보안 지침(`guidelines/security.yaml`) | 있음 |
 | `policy/` | 규칙 파일 읽기, 심각도·표현·중복 판정 | 있음 |
-| `prompts/` | 지적·검증·퀴즈 프롬프트(버전은 내용 해시) | `finder.md`, `verifier.md`, `quiz.md` 있음 |
+| `prompts/` | 지적·검증·퀴즈·문서 대조 프롬프트(버전은 내용 해시) | `finder.md`, `verifier.md`, `quiz.md`, `doccheck.md` 있음 |
 | `score/` | 반영·Outdated 계산, 머지 뒤 14일·30일·90일 되돌림·후속 수정 후보 | 있음 |
 | `weekly/` | ISO 주, 주간 기록 형식, 라벨 파일 검사, 라벨링 표본, 주간 보고 집계, 개선안 판정, 거절 기록 | 있음 |
 | `records/` | 주간 기록(`<주>.json`) | 폴더만 있음. `collect`가 만든다. 아직 기록 파일 없음 |
 | `labels/` | 사람이 단 지적 판정 라벨(`<주>.yaml`) | 있음. 아직 라벨 파일 없음 |
 | `eval/` | 정답 사례 읽기, 지적 대조, 짝 비교 | 있음 |
 | `quiz/` | 이해 확인 문제의 문항 검사, 댓글 본문, 답 채점 | 있음. 게시와 워크플로 연결은 없음 |
+| `doccheck/` | 지침 파일 해석, 문서 지침 대조의 답 검사 | 있음. 워크플로 연결은 없음 |
 | `goldset/` | 정답 PR 세트 | 형식 설명만 있음. 사례는 사람이 확정해 추가(#14) |
 | `examples/caller.yml` | 호출 저장소용 진입 워크플로 예시 | 있음 |
 | `scripts/` | publish job의 PR 읽기, 주간 기록용 PR 읽기, 개선 PR 열기, 워크플로 검사 | 있음 |
@@ -173,6 +174,7 @@ publish job의 `reviewbot plan --rules <폴더>`가 `rules/`를 읽어 적용한
 | `rules/severity.yaml` | 경로 glob별 `max`·`min`. 위에서부터 처음 맞는 규칙 하나만 적용. `**`는 경로 조각 0개 이상. 빈 문자열이나 빈 조각(`a/`, `/a`, `a//b`)이 든 패턴은 오류 |
 | `rules/measure.yaml` | `followup.fix_titles`, `followup.fix_labels`. `score followup`이 읽는다. `sample.seed`·`percent`·`min_per_rule`은 `sample`이 읽는다(측정 전 임시값 1, 30, 5). 규칙 판 계산에 넣지 않는다 |
 | `rules/review.yaml` | `question.confidence_below`. 확신이 이 값 미만이면 질문형(측정 전 임시값 0.7). `duplicate.similarity_at_least`. 본문 유사도가 이 값 이상이면 중복 후보(임시값 0.6). `finder`, `verifier`는 모델 호출 한도. `publish.audience`는 표시 대상(`author`·`everyone`), `rerun.max_runs_per_pr`은 재리뷰 상한(임시값 5) |
+| `rules/documents.yaml` | `kinds`는 문서 종류(`design`, `incident`)별 경로 glob. 위에서부터 처음 맞는 종류 하나만 적용. `max_documents`(1~5), `max_document_bytes`와 모델 호출 한도. `doccheck`이 읽는다(측정 전 임시값). 규칙 판 계산에 넣지 않는다 |
 
 - 상한·하한을 적용한 값은 `severity`, 모델 원값은 `severity_raw`로 `result.json`에 함께 남는다
 - 질문형은 버리지 않고 표시한다. 심각도를 적지 않고, 지적 뒤에 놓는다
@@ -463,6 +465,29 @@ reviewbot quiz score --quiz <quiz.json> --pull pull.json --comments comments.jso
 - 첫 답 댓글을 지우고 다시 답한 것도 가려내지 못한다. 지운 댓글은 댓글 목록에 없다
 - 종료 코드: `generate`는 0 완료, 1 입력 해석 불가·모델 실패, 2 사용법·파일 입출력(`quiz.yaml` 없음, 이미 있는 `--out` 포함). `score`는 0 완료(틀린 답 포함), 1 입력 해석 불가, 2 사용법·파일 입출력
 
+## 문서 지침 대조
+
+`reviewbot doccheck`은 PR이 바꾼 설계서와 사고 보고서를 지침 파일과 대조해 빠진 항목마다 지침 번호가 달린 의견을 남긴다. 병합과 승인을 막지 않고 상태 체크를 만들지 않는다. 반영할지는 사람이 정한다. 계약은 [rb-22.md](docs/design/tasks/rb-22.md)다. **아직 리뷰 워크플로에 연결하지 않아 실제 PR에는 의견이 남지 않는다.**
+
+```sh
+MODEL_API_KEY=<키> reviewbot doccheck --context <폴더> --repo-dir <폴더> \
+  --guideline rules/guidelines/security.yaml [--guideline <파일> ...] \
+  --provider <이름> --model <이름> --rules rules --prompt prompts/doccheck.md --out <새 폴더> --run-out <run.json>
+```
+
+- 대상은 head 커밋의 `.md`이고 종류는 경로로만 가른다(`rules/documents.yaml`). 지운 파일은 뺀다. diff가 아니라 문서 전체를 대조하므로 오탈자만 고친 PR에서도 의견이 나온다
+- 문서마다 모델을 한 번 부르고 항목마다 `met`, `missing`, `not_applicable` 가운데 하나를 받는다. 의견은 `missing`뿐이다
+- 버리는 답: 번호가 없거나 이 문서에 물은 항목에 없는 번호, 문서의 줄과 다르거나 제목 줄뿐인 근거를 든 `met`, 1000바이트를 넘는 본문. 이유별 개수는 `dropped`에 남고 답이 없는 항목은 `unanswered`에 남는다
+- 모델이 쓴 글은 `finding.Sanitize`와 `finding.MaskSecrets`를 거친다. 비밀값은 토큰 모양이나 `password=` 같은 이름으로 알아보는 것만 `{비밀값 가림}`으로 바꾼다. 지적의 본문에는 적용하지 않는다
+- 결과는 `doccheck.json`과, 대상 문서가 있을 때 사람이 읽는 `doccheck.md`다. 인용한 문서의 글은 남기지 않고 줄 번호만 남긴다
+- 자기 지침은 같은 형식의 파일을 `--guideline`으로 더한다. 번호는 준 파일 전체에서 겹치지 않아야 하고 한 종류에 50개까지다. 문서 폴더가 다르면 자기 `documents.yaml`이 있는 폴더를 `--rules`로 준다
+
+| 종료 코드 | 경우 |
+|---|---|
+| 0 | 대조를 끝냄. 의견의 수, 버린 답, 문서별 호출 실패(`not_checked`)와 관계없음. 대상 문서가 없으면 모델을 부르지 않음 |
+| 1 | 지침·`documents.yaml`·`meta.json` 해석 불가, 커밋 없음, `customer`, 키 없음, 모르는 제공자. 결과 폴더를 만들지 않음 |
+| 2 | 사용법, 파일 입출력(이미 있는 `--out` 포함) |
+
 ## 검증
 
 ```sh
@@ -533,3 +558,8 @@ bash scripts/lint-workflows.sh
 - 못 함: 실제 모델이 낸 문항의 정답이 맞는지. 규칙 코드는 근거 줄이 있는지만 보고 코드를 실행하지 않는다
 - 못 함: 테스트 저장소 PR의 퀴즈 댓글 게시와 실제 답 댓글의 채점(#4, #20, #21 뒤). 게시 계정이 `github-actions[bot]`이 아니게 되면 채점의 계정 상수를 함께 바꾼다
 - 못 함: 퀴즈 호출의 `record.Span`·`record.Run` 기록. 워크플로에 연결할 때 더한다
+- 확인: `doccheck`·`reviewbot doccheck`의 단위 테스트(누락을 심은 설계서와 사고 보고서, 손으로 쓴 응답과 가짜 클라이언트), 안전장치를 하나씩 빼면 해당 테스트가 실패함
+- 못 함: 실제 모델이 누락을 찾는 비율과 잘못 짚는 비율. 문서 수·시간·토큰 한도와 경로 규칙이 맞는지
+- 못 함: `doccheck`의 워크플로 연결과 `record.Span` 기록. 연결할 때 지킬 것은 [rb-22.md](docs/design/tasks/rb-22.md)에 있다
+- 못 막음: 문서 안의 지시를 따른 답 가운데 문서의 다른 줄을 정확히 옮긴 `met`과 그럴듯한 이유의 `not_applicable`. `not_applicable`의 번호는 `doccheck.md`에 적는다
+- 못 막음: 형식이 없는 짧은 비밀번호와 사람 이름, `token: password: <값>`처럼 이름이 연달아 나온 뒤의 값. `MaskSecrets`가 알아보지 못한다

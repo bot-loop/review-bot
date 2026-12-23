@@ -448,3 +448,10 @@ func TestRecordModelRunsErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestRunDoccheckIsWired(t *testing.T) {
+	code, stdout, stderr := exec(t, "doccheck")
+	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "reviewbot doccheck --context") {
+		t.Errorf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}

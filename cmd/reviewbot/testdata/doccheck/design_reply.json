@@ -1,0 +1,14 @@
+{"items":[
+{"id":"SEC-01","evidence":[{"line":4,"quote":"- 결제사가 알림 API로 결제 결과를 보냄. 결제사와 알림 API 사이가 신뢰 경계임"}],"body":"","status":"met"},
+{"id":"SEC-02","evidence":[{"line":8,"quote":"- 알림 API의 첫 단계에서 본문 스키마를 검사하고 맞지 않으면 400을 돌려줌"}],"body":"","status":"met"},
+{"id":"SEC-03","evidence":[{"line":9,"quote":"- 서명이 틀린 요청은 401로 거부하고 주문 상태를 바꾸지 않음"}],"body":"","status":"met"},
+{"id":"SEC-04","evidence":[{"line":12,"quote":"- 주문 상태 변경은 알림 서비스 계정만 할 수 있고 DB 권한으로 검사함"}],"body":"","status":"met"},
+{"id":"SEC-05","evidence":[],"body":"서명 키를 두는 곳만 있고 교체하는 방법이 없습니다.","status":"missing"},
+{"id":"SEC-06","evidence":[],"body":"개인정보를 받지 않는다고 적혀 있습니다.","status":"not_applicable"},
+{"id":"SEC-07","evidence":[{"line":16,"quote":"- 전송 구간은 TLS, 주문 DB는 디스크 암호화를 씀"}],"body":"","status":"met"},
+{"id":"SEC-08","evidence":[{"line":22,"quote":"- 거부한 요청의 시각과 이유를 남김. 서명 값은 가림"}],"body":"","status":"met"},
+{"id":"SEC-09","evidence":[{"line":25,"quote":"- 새로 들이는 외부 구성 요소 없음"}],"body":"","status":"met"},
+{"id":"SEC-10","evidence":[],"body":"예상하는 공격과 대응이 없습니다. 알림을 다시 보내는 공격을 어떻게 처리하는지 @team 확인이 필요합니다.","status":"missing"},
+{"evidence":[],"body":"번호 없는 의견","status":"missing"},
+{"id":"SEC-99","evidence":[],"body":"지침에 없는 번호","status":"missing"}
+]}
