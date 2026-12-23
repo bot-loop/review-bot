@@ -14,6 +14,10 @@ func compileGlob(pattern string) ([]string, error) {
 	}
 	segs := strings.Split(pattern, "/")
 	for _, s := range segs {
+		// diff 경로에는 빈 조각이 없다. 받으면 오타 난 규칙이 조용히 빠진다.
+		if s == "" {
+			return nil, errors.New("빈 조각")
+		}
 		if _, err := path.Match(s, ""); err != nil {
 			return nil, err
 		}
