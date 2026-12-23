@@ -130,6 +130,8 @@ func TestGateBaseMergeWithChange(t *testing.T) {
 		"edit_other_file":      resolve(map[string]string{"f.txt": mergeFeature, "other.txt": "changed\n"}),
 		"new_file":             resolve(map[string]string{"f.txt": mergeFeature, "new.txt": "new\n"}),
 		"both_removed":         resolve(map[string]string{"f.txt": "a\nc\n"}),
+		"line_after_end":       resolve(map[string]string{"f.txt": "a\nfeature\nc\nevil\n"}),
+		"fixed_line_removed":   resolve(map[string]string{"f.txt": "feature\nc\n"}),
 		"markers_left":         resolve(nil),
 		"mode_change": func(t *testing.T) (mergeCase, string) {
 			c := conflictCase(t)
@@ -166,6 +168,14 @@ func TestGateBaseMergeWithChange(t *testing.T) {
 			// 첫 =======를 경계로 읽으면 p1 쪽과 같아 보이지만 실제로는 줄 하나를 지운 결과다.
 			return c, c.merge(map[string]string{"f.txt": "a\ntitle\nc\n"})
 		},
+		// base의 파일 끝에 p1을 적은 시작 표식이 있다. 닫히지 않은 구간으로 읽으면 표식 줄과 그 뒤를 지워도 해소로 보인다.
+		"unclosed_marker_in_base": func(t *testing.T) (mergeCase, string) {
+			c := conflictCase(t)
+			c.git("checkout", "-q", "main")
+			c.base = c.commit(map[string]string{"f.txt": mergeMain + "<<<<<<< " + c.reviewed + "\ntail\n"})
+			c.git("checkout", "-q", "feature")
+			return c, c.merge(map[string]string{"f.txt": mergeFeature})
+		},
 		"p2_outside_base": func(t *testing.T) (mergeCase, string) {
 			c := conflictCase(t)
 			head := c.merge(map[string]string{"f.txt": mergeFeature})
@@ -184,6 +194,29 @@ func TestGateBaseMergeWithChange(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c, head := build(t)
 			c.expectRun(head)
+		})
+	}
+}
+
+func TestGateSplitConflictsMarkers(t *testing.T) {
+	const open, mid, end = "<<<<<<< p1\n", "=======\n", ">>>>>>> p2\n"
+	for name, tc := range map[string]struct {
+		merged string
+		ok     bool
+	}{
+		"paired":             {"a\n" + open + "x\n" + mid + "y\n" + end + "c\n", true},
+		"open_only":          {"a\n" + open + "x\n", false},
+		"end_missing":        {"a\n" + open + "x\n" + mid + "y\n", false},
+		"open_missing":       {"a\n" + mid + "y\n" + end, false},
+		"mid_missing":        {"a\n" + open + "x\n" + end, false},
+		"open_twice_in_ours": {"a\n" + open + open + "x\n" + mid + "y\n" + end, false},
+		"open_in_theirs":     {"a\n" + open + "x\n" + mid + open + "y\n" + end, false},
+		"mid_twice":          {"a\n" + open + "x\n" + mid + mid + "y\n" + end, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, ok := splitConflicts([]byte(tc.merged), "p1", "p2"); ok != tc.ok {
+				t.Errorf("splitConflicts(%q) = %t, 기대 %t", tc.merged, ok, tc.ok)
+			}
 		})
 	}
 }
