@@ -380,6 +380,7 @@ reviewbot labels --labels labels --records records [--changed-by <GitHub 계정 
 - `sample`: 분류(`category`)마다 `min(전체, max(min_per_rule, 올림(전체 × percent / 100)))`건을 시드 해시 순으로 고른다. 놓침 후보는 `revert`, `fix`를 전부 넣는다. `--out`이 이미 있으면 덮어쓰지 않는다
 - `labels`: 폴더의 모든 라벨 파일을 그 주의 기록과 대조하고 `라벨 파일 N개, 라벨 M건, 라벨 전 K건`을 쓴다. `M`은 라벨을 단 항목, `K`는 `label: null` 항목이다
 - 기록에 없는 PR·지적 id, 대상에 쓸 수 없는 라벨, 같은 지적의 라벨 둘, 봇 계정의 `by`, `<주>.yaml`·`README.md`가 아닌 파일 이름은 실패한다
+- YAML 해석 오류는 줄 번호와 오류 종류만 쓴다. 파일의 키와 값은 옮기지 않는다
 - `--changed-by`: 라벨 폴더를 바꾼 PR 작성자의 `user.type`. `User`나 빈 값이 아니면 실패한다. CI가 채운다
 - 종료 코드: 0 완료, 1 검사 실패(그 주의 기록 파일 없음, 이미 있는 `--out` 포함), 2 사용법·파일 입출력(라벨·기록 폴더 없음, `sample`의 기록 파일 없음 포함)
 
