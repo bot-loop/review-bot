@@ -206,6 +206,17 @@ func (r gitRepo) diff(base, head string) ([]byte, []string, error) {
 	return diff, splitNUL(names), nil
 }
 
+// changedFiles는 base...head에서 바뀐 파일의 새 경로다. 지운 파일은 뺀다.
+// -z라 한글 경로도 따옴표로 감싸지 않는다.
+func (r gitRepo) changedFiles(base, head string) ([]string, error) {
+	names, err := r.run("--attr-source="+base, "diff", "--name-only", "-z", "--no-ext-diff", "--diff-filter=d", "-M",
+		base+"..."+head, "--")
+	if err != nil {
+		return nil, err
+	}
+	return splitNUL(names), nil
+}
+
 // rules는 base 커밋에서 모델 입력에 넣을 지시문을 읽는다. head는 보지 않는다.
 // 루트와 바뀐 파일의 상위 폴더에 있는 AGENTS.md·CLAUDE.md, 루트 rules/의 md·yaml·yml이 대상이다.
 func (r gitRepo) rules(base string, changed []string) ([]rule, []string, error) {

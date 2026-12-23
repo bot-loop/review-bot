@@ -6,6 +6,7 @@ import (
 	osexec "os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -310,5 +311,37 @@ func TestContextTestStatus(t *testing.T) {
 				t.Errorf("meta.test_status = %q", meta.TestStatus)
 			}
 		})
+	}
+}
+
+func TestChangedFiles(t *testing.T) {
+	r := newRepo(t)
+	base := r.commit(map[string]string{
+		"docs/design/old.md": strings.Repeat("같은 줄\n", 9), "same.md": "x\n",
+		// 새 파일과 내용이 같으면 이름 바꿈으로 잡혀 지운 파일이 되지 않는다.
+		"docs/design/gone.md": "지운 문서\n",
+	})
+	r.git("rm", "-q", "docs/design/gone.md")
+	r.git("mv", "docs/design/old.md", "docs/design/new.md")
+	head := r.commit(map[string]string{"docs/design/결제.md": "x\n", "docs/design/a b.md": "x\n"})
+	got, err := gitRepo(r.dir).changedFiles(base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		path string
+		want bool
+	}{
+		"korean": {"docs/design/결제.md", true}, "space": {"docs/design/a b.md", true}, "renamed": {"docs/design/new.md", true},
+		"deleted": {"docs/design/gone.md", false}, "old_name": {"docs/design/old.md", false}, "unchanged": {"same.md", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if slices.Contains(got, tc.path) != tc.want {
+				t.Errorf("%q의 포함 여부가 %v가 아니다: %q", tc.path, tc.want, got)
+			}
+		})
+	}
+	if _, err := gitRepo(r.dir).changedFiles(base, strings.Repeat("0", 40)); err == nil {
+		t.Error("없는 커밋인데 오류가 없다")
 	}
 }
