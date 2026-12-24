@@ -37,25 +37,31 @@ type collectCase struct {
 // fetch-week.sh의 출력 폴더를 만든다.
 func newCollectCase(t *testing.T) *collectCase {
 	t.Helper()
-	r := scoretest.New(t)
-	at := collectMergedAt
-	// 머지 커밋의 부모까지만 받은 clone도 얕은 clone이 되게 앞선 커밋을 하나 둔다.
-	r.Commit(at.AddDate(0, 0, -4), map[string]*string{"base.go": scoretest.Text("base")})
-	r.Commit(at.AddDate(0, 0, -3), map[string]*string{"a.go": scoretest.Text("one")})
-	r.Git(at, "checkout", "--quiet", "-b", "pr")
-	review := r.Commit(at.AddDate(0, 0, -2), map[string]*string{"a.go": scoretest.Text("one", "bad")})
-	r.Git(at, "checkout", "--quiet", "main")
-	merge := r.CommitMessage(at, "add two (#7)", map[string]*string{"a.go": scoretest.Text("one", "two")})
-	fix := r.CommitMessage(at.AddDate(0, 0, 1), "fix: two", map[string]*string{"a.go": scoretest.Text("one", "fixed")})
+	dir, shas := fixture(t, "collect", func(dir string) [3]string {
+		r := scoretest.New(t)
+		at := collectMergedAt
+		// 머지 커밋의 부모까지만 받은 clone도 얕은 clone이 되게 앞선 커밋을 하나 둔다.
+		r.Commit(at.AddDate(0, 0, -4), map[string]*string{"base.go": scoretest.Text("base")})
+		r.Commit(at.AddDate(0, 0, -3), map[string]*string{"a.go": scoretest.Text("one")})
+		r.Git(at, "checkout", "--quiet", "-b", "pr")
+		review := r.Commit(at.AddDate(0, 0, -2), map[string]*string{"a.go": scoretest.Text("one", "bad")})
+		r.Git(at, "checkout", "--quiet", "main")
+		merge := r.CommitMessage(at, "add two (#7)", map[string]*string{"a.go": scoretest.Text("one", "two")})
+		fix := r.CommitMessage(at.AddDate(0, 0, 1), "fix: two", map[string]*string{"a.go": scoretest.Text("one", "fixed")})
+		if err := os.CopyFS(dir, os.DirFS(r.Dir)); err != nil {
+			t.Fatal(err)
+		}
+		return [3]string{review, merge, fix}
+	})
 
 	root := t.TempDir()
-	c := &collectCase{t: t, repo: r, review: review, merge: merge, fix: fix,
+	c := &collectCase{t: t, repo: scoretest.Open(t, dir), review: shas[0], merge: shas[1], fix: shas[2],
 		in: filepath.Join(root, "week"), out: filepath.Join(root, "2026-W02.json")}
-	c.write("pulls.json", c.pulls(merge))
+	c.write("pulls.json", c.pulls(c.merge))
 	c.write("pr-7/events.json", `[[{"event":"ready_for_review","created_at":"2026-01-06T00:00:00Z"}]]`)
 	c.write("pr-7/reviews.json", `[[{"state":"COMMENTED","submitted_at":"2026-01-06T05:00:00Z","user":{"login":"reviewer","type":"User"}}]]`)
 	c.write("pr-7/comments.json", fmt.Sprintf(
-		`[{"id":5,"path":"a.go","original_commit_id":%q,"original_line":2,"side":"RIGHT","user":{"type":"User"}}]`, review))
+		`[{"id":5,"path":"a.go","original_commit_id":%q,"original_line":2,"side":"RIGHT","user":{"type":"User"}}]`, c.review))
 	c.artifact("1767700000-1", c.result(collectFindingID))
 	return c
 }
@@ -123,6 +129,7 @@ func (c *collectCase) record(now time.Time) weekly.Record {
 func isTrue(d *weekly.Decision) bool { return d != nil && d.Value != nil && *d.Value }
 
 func TestCollectWritesRecord(t *testing.T) {
+	t.Parallel()
 	c := newCollectCase(t)
 	rec := c.record(collectNow)
 	if len(rec.PRs) != 1 || rec.PRs[0].PRNumber != 7 || len(rec.PRs[0].Findings) != 1 || len(rec.PRs[0].Human) != 1 {
@@ -149,6 +156,7 @@ func TestCollectWritesRecord(t *testing.T) {
 }
 
 func TestCollectKeepsOldFindings(t *testing.T) {
+	t.Parallel()
 	c := newCollectCase(t)
 	c.record(collectNow)
 	c.removeResults() // artifact 만료
@@ -159,6 +167,7 @@ func TestCollectKeepsOldFindings(t *testing.T) {
 }
 
 func TestCollectKeepsOtherRepositories(t *testing.T) {
+	t.Parallel()
 	c := newCollectCase(t)
 	rec := c.record(collectNow)
 	other := rec.PRs[0]
@@ -177,6 +186,7 @@ func TestCollectKeepsOtherRepositories(t *testing.T) {
 }
 
 func TestCollectKeepsEarliestReview(t *testing.T) {
+	t.Parallel()
 	c := newCollectCase(t)
 	reviewedAt := func(dirs ...string) int64 {
 		t.Helper()
@@ -202,6 +212,7 @@ func TestCollectKeepsEarliestReview(t *testing.T) {
 }
 
 func TestCollectOpenWindows(t *testing.T) {
+	t.Parallel()
 	c := newCollectCase(t)
 	pr := c.record(collectMergedAt.AddDate(0, 0, 6)).PRs[0]
 	if f := pr.Findings[0]; !isTrue(f.Applied) || f.Outdated != nil || pr.Followup != nil || pr.Human[0].Outdated != nil {
@@ -218,6 +229,7 @@ func TestCollectOpenWindows(t *testing.T) {
 
 // 창이 안 끝난 것이 아닌 채점 오류는 null로 바꾸지 않고 실패한다.
 func TestCollectFailsOnMissingCommit(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		setup func(c *collectCase) []string
 		days  int // 머지 뒤 지난 날
@@ -239,6 +251,7 @@ func TestCollectFailsOnMissingCommit(t *testing.T) {
 		}, 30, "first-parent"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := newCollectCase(t)
 			code, stderr := c.run(collectMergedAt.AddDate(0, 0, tc.days), tc.setup(c)...)
 			checkFailure(t, code, exitInput, "", stderr, tc.want)
@@ -248,6 +261,7 @@ func TestCollectFailsOnMissingCommit(t *testing.T) {
 }
 
 func TestCollectFailures(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		setup func(c *collectCase)
 		extra []string
@@ -273,6 +287,7 @@ func TestCollectFailures(t *testing.T) {
 		"주 형식":       {func(*collectCase) {}, []string{"--week", "2026-2"}, exitUsage, "2026-W52"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := newCollectCase(t)
 			tc.setup(c)
 			code, stderr := c.run(collectNow, tc.extra...)
@@ -290,6 +305,7 @@ func removeAll(c *collectCase, name string) {
 }
 
 func TestCollectKeepsRecordOnFailure(t *testing.T) {
+	t.Parallel()
 	c := newCollectCase(t)
 	c.record(collectNow)
 	before := readSource(t, c.out)
@@ -306,6 +322,7 @@ func TestCollectKeepsRecordOnFailure(t *testing.T) {
 }
 
 func TestCollectRejectsOpenWeek(t *testing.T) {
+	t.Parallel()
 	c := newCollectCase(t)
 	code, stderr := c.run(collectWeek.End().Add(-time.Second))
 	checkFailure(t, code, exitInput, "", stderr, "끝나지 않았다")
@@ -313,6 +330,7 @@ func TestCollectRejectsOpenWeek(t *testing.T) {
 }
 
 func TestCollectUsage(t *testing.T) {
+	t.Parallel()
 	code, _, stderr := runCLI("collect")
 	if code != exitUsage || !strings.Contains(stderr, "reviewbot collect --week") {
 		t.Errorf("code = %d: %s", code, stderr)
@@ -320,6 +338,7 @@ func TestCollectUsage(t *testing.T) {
 }
 
 func TestFirstHumanReview(t *testing.T) {
+	t.Parallel()
 	ready := time.Date(2026, 1, 6, 0, 0, 0, 0, time.UTC)
 	merged := ready.Add(48 * time.Hour)
 	at := func(d time.Duration) string { return ready.Add(d).Format(time.RFC3339) }
@@ -343,6 +362,7 @@ func TestFirstHumanReview(t *testing.T) {
 		"ready보다 이르면": {person(-time.Hour), at(0)},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var reviews []prReview
 			if err := json.Unmarshal([]byte("["+tc.reviews+"]"), &reviews); err != nil {
 				t.Fatal(err)
@@ -359,6 +379,7 @@ func TestFirstHumanReview(t *testing.T) {
 }
 
 func TestReadyAtUsesLastReadyEvent(t *testing.T) {
+	t.Parallel()
 	created := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
 	event := func(name string, h int) issueEvent {
 		return issueEvent{Event: name, CreatedAt: created.Add(time.Duration(h) * time.Hour)}
@@ -386,6 +407,7 @@ func (c *collectCase) shallow() {
 
 // 리뷰한 커밋이 없는 얕은 clone에서 다시 실행해도 앞선 실행의 채점 값은 남는다.
 func TestCollectKeepsScoresOnShallowClone(t *testing.T) {
+	t.Parallel()
 	c := newCollectCase(t)
 	first := c.record(collectNow).PRs[0]
 	c.shallow()
@@ -405,6 +427,7 @@ func TestCollectKeepsScoresOnShallowClone(t *testing.T) {
 
 // 커밋이 있으면 기존 값이 아니라 다시 잰 값을 적는다.
 func TestCollectRescoresWhenCommitPresent(t *testing.T) {
+	t.Parallel()
 	c := newCollectCase(t)
 	c.record(collectNow)
 	writeTestFile(t, c.out, strings.ReplaceAll(readSource(t, c.out), `"value": true`, `"value": false`))
@@ -419,6 +442,7 @@ func TestCollectRescoresWhenCommitPresent(t *testing.T) {
 
 // 자리를 찾은 지적은 이번 값이 맞다. 찾지 못한 지적만 같은 후보의 앞선 값에서 가져온다.
 func TestKeepCoveredOnlyUnlocated(t *testing.T) {
+	t.Parallel()
 	old := &score.Followup{Candidates: []score.Candidate{{ID: "miss-1", CoveredBy: []string{"aa", "bb"}}}}
 	cur := &score.Followup{Candidates: []score.Candidate{
 		{ID: "miss-1", CoveredBy: []string{"dd"}}, {ID: "miss-2", CoveredBy: []string{}},
@@ -434,6 +458,7 @@ func TestKeepCoveredOnlyUnlocated(t *testing.T) {
 
 // 앞선 값이 없으면 커밋 없음은 그대로 판정 불가로 적는다.
 func TestCollectRecordsMissingReviewCommit(t *testing.T) {
+	t.Parallel()
 	c := newCollectCase(t)
 	c.shallow()
 	pr := c.record(collectNow).PRs[0]
@@ -446,8 +471,10 @@ func TestCollectRecordsMissingReviewCommit(t *testing.T) {
 
 // pulls.json에 없는 PR은 다시 채점할 수 없다. 채점이 덜 끝났으면 실패하고 기록을 그대로 둔다.
 func TestCollectRejectsUnfinishedPRMissingFromInput(t *testing.T) {
+	t.Parallel()
 	for name, days := range map[string]int{"outdated와 followup 전": 6, "followup 전": 8} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := newCollectCase(t)
 			c.record(collectMergedAt.AddDate(0, 0, days))
 			before := readSource(t, c.out)
@@ -462,6 +489,7 @@ func TestCollectRejectsUnfinishedPRMissingFromInput(t *testing.T) {
 }
 
 func TestCollectKeepsFinishedPRMissingFromInput(t *testing.T) {
+	t.Parallel()
 	c := newCollectCase(t)
 	first := c.record(collectNow)
 	c.write("pulls.json", `[[]]`)
@@ -472,6 +500,7 @@ func TestCollectKeepsFinishedPRMissingFromInput(t *testing.T) {
 
 // 작성자 우선 표시에서는 봇의 리뷰 댓글이 없다. 봇 지적은 artifact의 result.json으로 채점한다.
 func TestCollectScoresFindingsWithoutReviewComments(t *testing.T) {
+	t.Parallel()
 	c := newCollectCase(t)
 	c.write("pr-7/comments.json", `[]`)
 	pr := c.record(collectNow).PRs[0]
@@ -494,6 +523,7 @@ func fetchWeek(t *testing.T, script, out string) ([]byte, error) {
 }
 
 func TestFetchWeekStopsOnError(t *testing.T) {
+	t.Parallel()
 	out := filepath.Join(t.TempDir(), "week")
 	// 둘째 요청(reviews)만 실패한다. 뒤의 요청은 성공하므로 set -e가 없으면 0으로 끝난다.
 	msg, err := fetchWeek(t, `case "$*" in
@@ -510,6 +540,7 @@ esac
 }
 
 func TestFetchWeekFiltersArtifacts(t *testing.T) {
+	t.Parallel()
 	out := filepath.Join(t.TempDir(), "week")
 	artifact := func(id int, expired bool, head int) string {
 		return fmt.Sprintf(`{"id":%d,"expired":%t,"created_at":"2026-01-06T00:00:00Z",`+
@@ -548,6 +579,7 @@ esac
 
 // 페이지를 넘기는 사이 같은 PR이나 artifact가 두 번 올 수 있다.
 func TestFetchWeekSkipsDuplicates(t *testing.T) {
+	t.Parallel()
 	out := filepath.Join(t.TempDir(), "week")
 	msg, err := fetchWeek(t, `case "$*" in
 *"pulls?"*) echo '[[{"number":7,"merged_at":"2026-01-08T00:00:00Z"}],[{"number":7,"merged_at":"2026-01-08T00:00:00Z"}]]' ;;
@@ -570,6 +602,7 @@ esac
 
 // 받을 artifact가 없어도 이미 있는 출력 폴더에는 쓰지 않는다.
 func TestFetchWeekRefusesExistingOutput(t *testing.T) {
+	t.Parallel()
 	out := t.TempDir()
 	msg, err := fetchWeek(t, `case "$*" in
 *"pulls?"*) echo '[[{"number":7,"merged_at":"2026-01-08T00:00:00Z"}]]' ;;

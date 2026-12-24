@@ -68,15 +68,9 @@ func verifyFinding(body, severity string) map[string]any {
 // newVerifyCase는 head에서 a.go를 더한 저장소에 context를 돌린 것이다.
 func newVerifyCase(t *testing.T) *verifyCase {
 	t.Helper()
-	r := newRepo(t)
-	base := r.commit(map[string]string{"AGENTS.md": "base rule\n"})
-	head := r.commit(map[string]string{"a.go": verifyHead})
-	ctx := r.context(base, head, "internal", "")
-	if ctx.code != 0 {
-		t.Fatalf("context code=%d stderr=%q", ctx.code, ctx.stderr)
-	}
+	ctx := newContextFixture(t, map[string]string{"AGENTS.md": "base rule\n"}, map[string]string{"a.go": verifyHead})
 	return &verifyCase{
-		repo: r, base: base, head: head, contextDir: ctx.out, findings: []map[string]any{verifyFinding("지적", "high")},
+		repo: ctx.repo, base: ctx.base, head: ctx.head, contextDir: ctx.contextDir, findings: []map[string]any{verifyFinding("지적", "high")},
 		provider: fakeProvider, key: "test-key", maxFindings: 20, maxBytes: 1 << 18, timeout: 30, reply: answer(sourceClaim),
 	}
 }

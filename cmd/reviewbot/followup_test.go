@@ -14,6 +14,7 @@ import (
 )
 
 func TestScoreFollowup(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	r := scoretest.New(t)
 	r.Commit(at, map[string]*string{"a.go": scoretest.Text("one")})
@@ -76,6 +77,7 @@ func TestScoreFollowup(t *testing.T) {
 		"없는 머지 커밋":       {append(with("--rules", "../../rules"), "--merge-sha", strings.Repeat("0", 40)), exitInput},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var stdout, stderr strings.Builder
 			if code := run(c.args, nil, &stdout, &stderr); code != c.code {
 				t.Errorf("code = %d, want %d: %s", code, c.code, stderr.String())
@@ -91,6 +93,7 @@ func TestScoreFollowup(t *testing.T) {
 }
 
 func TestScoreFollowupDays(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	r := scoretest.New(t)
 	r.Commit(at, map[string]*string{"a.go": scoretest.Text("one")})
@@ -109,6 +112,7 @@ func TestScoreFollowupDays(t *testing.T) {
 		"90":  {[]string{"--days", "90"}, "revert_or_fix_within_90d", true, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var stdout, stderr strings.Builder
 			args := append([]string{"score", "followup", "--repo", r.Dir, "--repository", "example/repo", "--pr", "7",
 				"--merge-sha", merge, "--ref", "main", "--rules", "../../rules"}, c.args...)

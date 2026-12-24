@@ -18,19 +18,27 @@ type fixtureRepo struct {
 	dir string
 }
 
-// newRepo는 전역·시스템 git 설정을 끈 빈 저장소를 만든다. git이 없으면 실패한다.
+// newRepo는 빈 저장소를 만든다. git이 없으면 실패한다.
 func newRepo(t *testing.T) fixtureRepo {
 	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	r := fixtureRepo{t: t, dir: t.TempDir()}
+	return initRepo(t, t.TempDir())
+}
+
+// initRepo는 dir을 빈 저장소로 만든다. dir이 없으면 만든다.
+func initRepo(t *testing.T, dir string) fixtureRepo {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := fixtureRepo{t: t, dir: dir}
 	r.git("init", "-q")
 	return r
 }
 
 func (r fixtureRepo) git(args ...string) string {
 	r.t.Helper()
-	base := []string{"-C", r.dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}
+	base := []string{"-C", r.dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+		"-c", "maintenance.auto=false"}
 	out, err := osexec.Command("git", append(base, args...)...).CombinedOutput()
 	if err != nil {
 		r.t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -69,10 +77,14 @@ type contextRun struct {
 
 func (r fixtureRepo) context(base, head, scope, testDir string) contextRun {
 	r.t.Helper()
+	return r.contextTo(filepath.Join(r.t.TempDir(), "context"), base, head, scope, testDir)
+}
+
+func (r fixtureRepo) contextTo(out, base, head, scope, testDir string) contextRun {
+	r.t.Helper()
 	if testDir == "" {
 		testDir = filepath.Join(r.t.TempDir(), "none")
 	}
-	out := filepath.Join(r.t.TempDir(), "context")
 	code, _, stderr := exec(r.t, "context", "--repo-dir", r.dir, "--pr", "12", "--base", base, "--head", head,
 		"--data-scope", scope, "--test-artifact", testDir, "--out", out)
 	return contextRun{code: code, stderr: stderr, out: out}
@@ -104,6 +116,7 @@ func (c contextRun) rules(t *testing.T) map[string]string {
 }
 
 func TestContextReadsRulesFromBase(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	base := r.commit(map[string]string{
 		"AGENTS.md": "base root", "pkg/CLAUDE.md": "base pkg", "other/AGENTS.md": "untouched dir",
@@ -145,6 +158,7 @@ func TestContextReadsRulesFromBase(t *testing.T) {
 }
 
 func TestContextDiffFromMergeBase(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	start := r.commit(map[string]string{"a.go": "a\n"})
 	base := r.commit(map[string]string{"base_only.go": "b\n"})
@@ -164,6 +178,7 @@ func TestContextDiffFromMergeBase(t *testing.T) {
 }
 
 func TestContextIgnoresHeadGitattributes(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	base := r.commit(map[string]string{"x.go": "package x\n"})
 	head := r.commit(map[string]string{".gitattributes": "*.go -diff\n", "x.go": "package x // hidden\n"})
@@ -181,6 +196,7 @@ func TestContextIgnoresHeadGitattributes(t *testing.T) {
 }
 
 func TestContextSkipsSymlinkRule(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	base := r.commit(map[string]string{"secret.txt": "outside", "CLAUDE.md": "-> secret.txt", "AGENTS.md": "ok"})
 	head := r.commit(map[string]string{"x.go": "x\n"})
@@ -195,6 +211,7 @@ func TestContextSkipsSymlinkRule(t *testing.T) {
 }
 
 func TestContextRefusesCustomerScope(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	base := r.commit(map[string]string{"a": "1\n"})
 	head := r.commit(map[string]string{"a": "2\n"})
@@ -208,6 +225,7 @@ func TestContextRefusesCustomerScope(t *testing.T) {
 }
 
 func TestContextRuleSizeLimit(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ extra, code int }{{0, 0}, {1, 1}} {
 		r := newRepo(t)
 		base := r.commit(map[string]string{
@@ -225,6 +243,7 @@ func TestContextRuleSizeLimit(t *testing.T) {
 }
 
 func TestContextInputErrors(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	base := r.commit(map[string]string{"AGENTS.md": "\xff\xfe", "a": "1\n"})
 	head := r.commit(map[string]string{"a": "2\n"})
@@ -248,6 +267,7 @@ func TestContextInputErrors(t *testing.T) {
 }
 
 func TestContextOutputExists(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	base := r.commit(map[string]string{"a": "1\n"})
 	head := r.commit(map[string]string{"a": "2\n"})
@@ -260,6 +280,7 @@ func TestContextOutputExists(t *testing.T) {
 }
 
 func TestContextTestStatus(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	base := r.commit(map[string]string{"a": "1\n"})
 	head := r.commit(map[string]string{"a": "2\n"})
@@ -292,6 +313,7 @@ func TestContextTestStatus(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			run := r.context(base, head, "internal", c.dir)
 			if run.code != 0 {
 				t.Fatalf("code=%d stderr=%q", run.code, run.stderr)
@@ -315,6 +337,7 @@ func TestContextTestStatus(t *testing.T) {
 }
 
 func TestChangedFiles(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	base := r.commit(map[string]string{
 		"docs/design/old.md": strings.Repeat("같은 줄\n", 9), "same.md": "x\n",
@@ -336,6 +359,7 @@ func TestChangedFiles(t *testing.T) {
 		"deleted": {"docs/design/gone.md", false}, "old_name": {"docs/design/old.md", false}, "unchanged": {"same.md", false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if slices.Contains(got, tc.path) != tc.want {
 				t.Errorf("%q의 포함 여부가 %v가 아니다: %q", tc.path, tc.want, got)
 			}

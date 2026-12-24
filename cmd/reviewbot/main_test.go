@@ -297,6 +297,7 @@ func scoreFixture(t *testing.T) (common []string, dir string) {
 }
 
 func TestRunScore(t *testing.T) {
+	t.Parallel()
 	common, dir := scoreFixture(t)
 	for _, tc := range []struct {
 		name string
@@ -306,6 +307,7 @@ func TestRunScore(t *testing.T) {
 		{score.Outdated7d, []string{"score", "outdated", "--ref", "main"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			args := append(tc.args, common...)
 			code, stdout, stderr := exec(t, args...)
 			if code != 0 || stderr != "" {
@@ -335,6 +337,7 @@ func TestRunScore(t *testing.T) {
 }
 
 func TestRunScoreErrors(t *testing.T) {
+	t.Parallel()
 	common, dir := scoreFixture(t)
 	bad := writeFile(t, dir, "bad.json", `{}`)
 	missing := filepath.Join(dir, "missing")
@@ -364,6 +367,7 @@ func TestRunScoreErrors(t *testing.T) {
 		{"출력 폴더 없음", merged("--out", filepath.Join(missing, "out.json")), 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			code, stdout, stderr := exec(t, tc.args...)
 			if code != tc.want {
 				t.Fatalf("code = %d, want %d (stderr=%q)", code, tc.want, stderr)

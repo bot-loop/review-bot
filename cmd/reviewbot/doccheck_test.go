@@ -45,15 +45,9 @@ type doccheckRun struct {
 // newDoccheckCase는 files를 바꾼 커밋의 대조 입력이다. 답은 replies의 글을 차례로 돌려준다.
 func newDoccheckCase(t *testing.T, files map[string]string, replies ...string) *doccheckCase {
 	t.Helper()
-	r := newRepo(t)
-	base := r.commit(map[string]string{"README.md": "x\n"})
-	head := r.commit(files)
-	ctx := r.context(base, head, "internal", "")
-	if ctx.code != 0 {
-		t.Fatalf("context code=%d stderr=%q", ctx.code, ctx.stderr)
-	}
+	ctx := newContextFixture(t, map[string]string{"README.md": "x\n"}, files)
 	c := &doccheckCase{
-		repo: r, contextDir: ctx.out, head: head, rules: readSource(t, "../../rules/documents.yaml"),
+		repo: ctx.repo, contextDir: ctx.contextDir, head: ctx.head, rules: readSource(t, "../../rules/documents.yaml"),
 		provider: fakeProvider, key: "test-key", out: filepath.Join(t.TempDir(), "doccheck"),
 		runOut: filepath.Join(t.TempDir(), "doccheck-run.json"), guidelines: []string{securityGuidelines},
 	}

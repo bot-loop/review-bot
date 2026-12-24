@@ -21,9 +21,14 @@ type Repo struct {
 // New는 main 브랜치의 빈 저장소를 만든다.
 func New(t testing.TB) *Repo {
 	t.Helper()
-	r := &Repo{t: t, Dir: t.TempDir()}
+	r := Open(t, t.TempDir())
 	r.Git(time.Time{}, "init", "--quiet", "--initial-branch=main")
 	return r
+}
+
+// Open은 New로 만든 저장소의 사본처럼 이미 있는 저장소를 연다.
+func Open(t testing.TB, dir string) *Repo {
+	return &Repo{t: t, Dir: dir}
 }
 
 // Git은 사용자·시스템 설정을 끊고 git을 부른다.
