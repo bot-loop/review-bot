@@ -41,15 +41,11 @@ func handwritten(t *testing.T) string {
 // newAnalyzeCase는 base의 AGENTS.md와 다른 head를 가진 저장소에 context를 돌린 것이다.
 func newAnalyzeCase(t *testing.T) *analyzeCase {
 	t.Helper()
-	r := newRepo(t)
-	base := r.commit(map[string]string{"AGENTS.md": "base rule\n", "app/main.go": "package main\n\n"})
-	head := r.commit(map[string]string{"AGENTS.md": "head rule\n", "app/main.go": "package main\n\nvar x = 1\n"})
-	ctx := r.context(base, head, "internal", "")
-	if ctx.code != 0 {
-		t.Fatalf("context code=%d stderr=%q", ctx.code, ctx.stderr)
-	}
+	ctx := newContextFixture(t,
+		map[string]string{"AGENTS.md": "base rule\n", "app/main.go": "package main\n\n"},
+		map[string]string{"AGENTS.md": "head rule\n", "app/main.go": "package main\n\nvar x = 1\n"})
 	return &analyzeCase{
-		contextDir: ctx.out, review: finderRules(1<<19, 30), provider: fakeProvider, key: "test-key",
+		contextDir: ctx.contextDir, review: finderRules(1<<19, 30), provider: fakeProvider, key: "test-key",
 		reply: modeltest.Reply{Response: model.Response{
 			Text: handwritten(t), Model: "fake-1", InputTokens: 11, OutputTokens: 7,
 		}},

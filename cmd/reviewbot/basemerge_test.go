@@ -23,24 +23,27 @@ type mergeCase struct {
 // newMergeCase는 main과 feature에 각각 바꿀 파일을 받는다. 빈 내용은 그 파일을 지운다.
 func newMergeCase(t *testing.T, start, feature, main map[string]string) mergeCase {
 	t.Helper()
-	r := newRepo(t)
-	change := func(files map[string]string) string {
-		for name, body := range files {
-			if body == "" {
-				r.git("rm", "-q", name)
-				delete(files, name)
+	dir, shas := fixture(t, fixtureName("merge", start, feature, main), func(dir string) [2]string {
+		r := initRepo(t, dir)
+		change := func(files map[string]string) string {
+			for name, body := range files {
+				if body == "" {
+					r.git("rm", "-q", name)
+					delete(files, name)
+				}
 			}
+			return r.commit(files)
 		}
-		return r.commit(files)
-	}
-	r.commit(start)
-	r.git("branch", "-M", "main")
-	r.git("checkout", "-q", "-b", "feature")
-	c := mergeCase{fixtureRepo: r, reviewed: change(feature)}
-	r.git("checkout", "-q", "main")
-	c.base = change(main)
-	r.git("checkout", "-q", "feature")
-	return c
+		r.commit(start)
+		r.git("branch", "-M", "main")
+		r.git("checkout", "-q", "-b", "feature")
+		reviewed := change(feature)
+		r.git("checkout", "-q", "main")
+		base := change(main)
+		r.git("checkout", "-q", "feature")
+		return [2]string{reviewed, base}
+	})
+	return mergeCase{fixtureRepo: fixtureRepo{t: t, dir: dir}, reviewed: shas[0], base: shas[1]}
 }
 
 // conflictCase는 f.txt의 같은 줄이 양쪽에서 바뀐 경우다.
@@ -82,6 +85,7 @@ func (c mergeCase) expectRun(head string) {
 }
 
 func TestGateBaseMergeOnly(t *testing.T) {
+	t.Parallel()
 	for name, resolved := range map[string]string{
 		"ours":        mergeFeature,
 		"theirs":      mergeMain,
@@ -89,22 +93,26 @@ func TestGateBaseMergeOnly(t *testing.T) {
 		"theirs_ours": "a\nmain\nfeature\nc\n",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := conflictCase(t)
 			c.expectSkip(c.merge(map[string]string{"f.txt": resolved}))
 		})
 	}
 	t.Run("clean_merge", func(t *testing.T) {
+		t.Parallel()
 		c := newMergeCase(t, map[string]string{"f.txt": mergeStart, "other.txt": "o\n"},
 			map[string]string{"f.txt": mergeFeature}, map[string]string{"other.txt": "main\n"})
 		c.expectSkip(c.merge(nil))
 	})
 	t.Run("two_conflicts", func(t *testing.T) {
+		t.Parallel()
 		lines := func(second, ninth string) string { return "1\n" + second + "\n3\n4\n5\n6\n7\n8\n" + ninth + "\n10\n" }
 		c := newMergeCase(t, map[string]string{"f.txt": lines("2", "9")},
 			map[string]string{"f.txt": lines("f2", "f9")}, map[string]string{"f.txt": lines("m2", "m9")})
 		c.expectSkip(c.merge(map[string]string{"f.txt": lines("f2", "m9")}))
 	})
 	t.Run("diff3_config", func(t *testing.T) {
+		t.Parallel()
 		c := conflictCase(t)
 		// diff3 모양이면 p1 쪽에 공통 조상 줄이 섞인다.
 		head := c.merge(map[string]string{"f.txt": mergeFeature})
@@ -114,6 +122,7 @@ func TestGateBaseMergeOnly(t *testing.T) {
 }
 
 func TestGateBaseMergeWithChange(t *testing.T) {
+	t.Parallel()
 	resolve := func(files map[string]string) func(*testing.T) (mergeCase, string) {
 		return func(t *testing.T) (mergeCase, string) {
 			c := conflictCase(t)
@@ -202,6 +211,7 @@ func TestGateBaseMergeWithChange(t *testing.T) {
 	}
 	for name, build := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c, head := build(t)
 			c.expectRun(head)
 		})
@@ -210,6 +220,7 @@ func TestGateBaseMergeWithChange(t *testing.T) {
 
 // 서브모듈 충돌을 한쪽으로 고른 병합은 내용을 견줄 수 없어 리뷰를 실행한다.
 func TestGateBaseMergeSubmoduleConflict(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	// 서브모듈이 가리킬 커밋 셋이다.
 	var subs []string
@@ -241,6 +252,7 @@ func TestGateBaseMergeSubmoduleConflict(t *testing.T) {
 }
 
 func TestGateSplitConflictsMarkers(t *testing.T) {
+	t.Parallel()
 	const open, mid, end = "<<<<<<< p1\n", "=======\n", ">>>>>>> p2\n"
 	for name, tc := range map[string]struct {
 		merged string
@@ -256,6 +268,7 @@ func TestGateSplitConflictsMarkers(t *testing.T) {
 		"mid_twice":          {"a\n" + open + "x\n" + mid + mid + "y\n" + end, false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if _, ok := splitConflicts([]byte(tc.merged), "p1", "p2"); ok != tc.ok {
 				t.Errorf("splitConflicts(%q) = %t, 기대 %t", tc.merged, ok, tc.ok)
 			}
@@ -264,6 +277,7 @@ func TestGateSplitConflictsMarkers(t *testing.T) {
 }
 
 func TestGateUnreviewedCommitBeforeMerge(t *testing.T) {
+	t.Parallel()
 	c := newMergeCase(t, map[string]string{"f.txt": mergeStart, "other.txt": "o\n"},
 		map[string]string{"f.txt": mergeFeature}, map[string]string{"other.txt": "main\n"})
 	// 리뷰가 취소된 push 뒤에 base 병합이 온다.
@@ -272,6 +286,7 @@ func TestGateUnreviewedCommitBeforeMerge(t *testing.T) {
 }
 
 func TestGateBaseMergeDepth(t *testing.T) {
+	t.Parallel()
 	c := newMergeCase(t, map[string]string{"f.txt": mergeStart},
 		map[string]string{"f.txt": mergeFeature}, map[string]string{"main.txt": "0\n"})
 	var heads []string
@@ -289,6 +304,7 @@ func TestGateBaseMergeDepth(t *testing.T) {
 
 // base의 속성만 쓴다. 작업 폴더의 .gitattributes가 병합 방식을 바꾸지 못한다.
 func TestGateBaseMergeUsesBaseAttributes(t *testing.T) {
+	t.Parallel()
 	c := conflictCase(t)
 	head := c.merge(map[string]string{"f.txt": mergeFeature})
 	if err := os.WriteFile(filepath.Join(c.dir, ".gitattributes"), []byte("f.txt merge=union\n"), 0o600); err != nil {

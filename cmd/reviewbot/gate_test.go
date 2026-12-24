@@ -80,11 +80,13 @@ func (r gateRun) expect(t *testing.T, run bool, reason, coveredBy string) gateRu
 // twoCommits는 리뷰한 커밋 뒤에 코드 커밋이 하나 더 있는 저장소다.
 func twoCommits(t *testing.T) (repo fixtureRepo, base, reviewed, head string) {
 	t.Helper()
-	repo = newRepo(t)
-	base = repo.commit(map[string]string{"x.go": "one\n"})
-	reviewed = repo.commit(map[string]string{"x.go": "two\n"})
-	head = repo.commit(map[string]string{"x.go": "three\n"})
-	return repo, base, reviewed, head
+	dir, shas := fixture(t, "two_commits", func(dir string) [3]string {
+		r := initRepo(t, dir)
+		return [3]string{
+			r.commit(map[string]string{"x.go": "one\n"}), r.commit(map[string]string{"x.go": "two\n"}), r.commit(map[string]string{"x.go": "three\n"}),
+		}
+	})
+	return fixtureRepo{t: t, dir: dir}, shas[0], shas[1], shas[2]
 }
 
 func records(n int) []map[string]any {
@@ -96,6 +98,7 @@ func records(n int) []map[string]any {
 }
 
 func TestGateDecisions(t *testing.T) {
+	t.Parallel()
 	repo, base, reviewed, head := twoCommits(t)
 	r := gate(t, repo, base, head, nil, nil).expect(t, true, gateFirstReview, "")
 	if r.result.Runs != 0 || r.summary != "### reviewbot gate\n\n- run: true\n- reason: `first_review`\n- runs: 0\n- max_runs: 5\n" {
@@ -109,6 +112,7 @@ func TestGateDecisions(t *testing.T) {
 }
 
 func TestGateRunLimit(t *testing.T) {
+	t.Parallel()
 	repo, base, _, head := twoCommits(t)
 	if r := gate(t, repo, base, head, records(4), nil).expect(t, true, gateFirstReview, ""); r.result.Runs != 4 {
 		t.Errorf("runs = %d", r.result.Runs)
@@ -121,6 +125,7 @@ func TestGateRunLimit(t *testing.T) {
 }
 
 func TestGateIgnoresOwnRun(t *testing.T) {
+	t.Parallel()
 	repo, base, _, head := twoCommits(t)
 	// 같은 실행을 사람이 다시 돌리면 자기 기록과 결과에 막히지 않는다.
 	r := gate(t, repo, base, head, append(records(4), recordOf(gateRunID)), []map[string]any{resultOf(gateRunID, head)})
@@ -130,6 +135,7 @@ func TestGateIgnoresOwnRun(t *testing.T) {
 }
 
 func TestGateFiltersHistory(t *testing.T) {
+	t.Parallel()
 	repo, base, _, head := twoCommits(t)
 	edit := func(a map[string]any, key string, v any) map[string]any {
 		a["workflow_run"].(map[string]any)[key] = v
@@ -153,6 +159,7 @@ func TestGateFiltersHistory(t *testing.T) {
 }
 
 func TestGateErrors(t *testing.T) {
+	t.Parallel()
 	repo, base, _, head := twoCommits(t)
 	missing := strings.Repeat("c", 40)
 	for name, c := range map[string]struct{ base, head string }{"head": {base, missing}, "base": {missing, head}} {
@@ -175,6 +182,7 @@ func TestGateErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			history := t.TempDir()
 			for file, body := range map[string]string{"record.json": c.record, "result.json": c.result} {
 				if body != "" {
@@ -202,6 +210,7 @@ func TestGateErrors(t *testing.T) {
 }
 
 func TestGateUsageErrors(t *testing.T) {
+	t.Parallel()
 	sha := strings.Repeat("a", 40)
 	full := []string{"--history", "h", "--run-id", "1", "--repo-dir", "r", "--pr", "1",
 		"--base", sha, "--head", sha, "--rules", "r", "--out", "o"}

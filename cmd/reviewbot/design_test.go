@@ -122,6 +122,7 @@ func passedTests(t *testing.T, pattern string, pkgs []string) []string {
 
 // 안전장치 표가 가리키는 테스트는 코드에 있고 같은 절의 검증 명령으로 실행돼야 한다.
 func TestDesignVerifyCommandRunsTableTests(t *testing.T) {
+	t.Parallel()
 	declared := map[string][]string{}
 	var subtests, parents, pkgs []string
 	for _, heading := range []string{"#2 ", "#3 ", "#5 ", "#6 ", "#21 "} {

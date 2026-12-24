@@ -27,15 +27,10 @@ type quizCase struct {
 
 func newQuizCase(t *testing.T) *quizCase {
 	t.Helper()
-	r := newRepo(t)
-	base := r.commit(map[string]string{"app/main.go": "package main\n\n"})
-	head := r.commit(map[string]string{"app/main.go": "package main\n\nvar x = 1\n"})
-	ctx := r.context(base, head, "internal", "")
-	if ctx.code != 0 {
-		t.Fatalf("context code=%d stderr=%q", ctx.code, ctx.stderr)
-	}
+	ctx := newContextFixture(t, map[string]string{"app/main.go": "package main\n\n"},
+		map[string]string{"app/main.go": "package main\n\nvar x = 1\n"})
 	return &quizCase{
-		repo: r, contextDir: ctx.out, head: head, rules: testQuizRules, provider: fakeProvider, key: "test-key",
+		repo: ctx.repo, contextDir: ctx.contextDir, head: ctx.head, rules: testQuizRules, provider: fakeProvider, key: "test-key",
 		out: filepath.Join(t.TempDir(), "quiz"),
 		reply: modeltest.Reply{Response: model.Response{
 			Text: readSource(t, "testdata/handwritten_quiz.json"), Model: "fake-1", InputTokens: 11, OutputTokens: 7,
