@@ -481,7 +481,7 @@ MODEL_API_KEY=<키> reviewbot doccheck --context <폴더> --repo-dir <폴더> \
 - 대상은 head 커밋의 `.md`이고 종류는 경로로만 가른다(`rules/documents.yaml`). 지운 파일은 뺀다. diff가 아니라 문서 전체를 대조하므로 오탈자만 고친 PR에서도 의견이 나온다
 - 문서마다 모델을 한 번 부르고 항목마다 `met`, `missing`, `not_applicable` 가운데 하나를 받는다. 의견은 `missing`뿐이다
 - 버리는 답: 번호가 없거나 이 문서에 물은 항목에 없는 번호, 문서의 줄과 다르거나 제목 줄뿐인 근거를 든 `met`, 1000바이트를 넘는 본문. 이유별 개수는 `dropped`에 남고 답이 없는 항목은 `unanswered`에 남는다
-- 모델이 쓴 글은 `finding.Sanitize`와 `finding.MaskSecrets`를 거친다. 비밀값은 토큰 모양이나 `password=` 같은 이름으로 알아보는 것만 `{비밀값 가림}`으로 바꾼다. 지적의 본문에는 적용하지 않는다
+- 모델이 쓴 글은 `finding.Sanitize`와 `finding.MaskSecrets`를 거친다. 비밀값은 토큰 모양이나 `password=` 같은 이름으로 알아보는 것만 `{비밀값 가림}`으로 바꾼다. `token: password: <값>`처럼 이름이 연달아 나오면 마지막 이름 뒤의 값을 가린다. 지적의 본문에는 적용하지 않는다
 - 결과는 `doccheck.json`과, 대상 문서가 있을 때 사람이 읽는 `doccheck.md`다. 인용한 문서의 글은 남기지 않고 줄 번호만 남긴다
 - 자기 지침은 같은 형식의 파일을 `--guideline`으로 더한다. 번호는 준 파일 전체에서 겹치지 않아야 하고 한 종류에 50개까지다. 문서 폴더가 다르면 자기 `documents.yaml`이 있는 폴더를 `--rules`로 준다
 
@@ -565,4 +565,4 @@ bash scripts/lint-workflows.sh
 - 못 함: 실제 모델이 누락을 찾는 비율과 잘못 짚는 비율. 문서 수·시간·토큰 한도와 경로 규칙이 맞는지
 - 못 함: `doccheck`의 워크플로 연결과 `record.Span` 기록. 연결할 때 지킬 것은 [rb-22.md](docs/design/tasks/rb-22.md)에 있다
 - 못 막음: 문서 안의 지시를 따른 답 가운데 문서의 다른 줄을 정확히 옮긴 `met`과 그럴듯한 이유의 `not_applicable`. `not_applicable`의 번호는 `doccheck.md`에 적는다
-- 못 막음: 형식이 없는 짧은 비밀번호와 사람 이름, `token: password: <값>`처럼 이름이 연달아 나온 뒤의 값. `MaskSecrets`가 알아보지 못한다
+- 못 막음: 형식이 없는 짧은 비밀번호와 사람 이름. `MaskSecrets`가 알아보지 못한다.
