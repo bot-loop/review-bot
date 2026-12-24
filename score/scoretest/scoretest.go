@@ -34,7 +34,8 @@ func Open(t testing.TB, dir string) *Repo {
 // Git은 사용자·시스템 설정을 끊고 git을 부른다.
 func (r *Repo) Git(at time.Time, args ...string) string {
 	r.t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", r.Dir}, args...)...)
+	// 커밋 뒤에 도는 자동 정리를 끈다. 저장소를 복사하는 테스트가 있어 파일이 그 사이 바뀌면 안 된다.
+	cmd := exec.Command("git", append([]string{"-C", r.Dir, "-c", "maintenance.auto=false"}, args...)...)
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "GIT_") {
 			cmd.Env = append(cmd.Env, kv)

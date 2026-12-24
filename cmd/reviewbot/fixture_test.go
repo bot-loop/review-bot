@@ -13,13 +13,18 @@ import (
 // fixtureRoot는 fixture의 원본을 두는 폴더다. 패키지의 테스트가 모두 끝나면 지운다.
 var fixtureRoot string
 
-// TestMain은 전역·시스템 git 설정을 끈다. t.Setenv로 끄면 git을 쓰는 테스트를 병렬로 돌릴 수 없다.
+// testModelKey는 모든 테스트가 기본으로 쓰는 모델 키다. 다른 값이 필요한 테스트만 t.Setenv로 바꾼다.
+const testModelKey = "test-key"
+
+// TestMain은 전역·시스템 git 설정을 끄고 모델 키를 넣는다. t.Setenv로 하면 그 테스트를 병렬로 돌릴 수 없다.
 func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
 }
 
 func runTests(m *testing.M) int {
-	for key, value := range map[string]string{"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1"} {
+	for key, value := range map[string]string{
+		"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", modelKeyEnv: testModelKey,
+	} {
 		if err := os.Setenv(key, value); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1

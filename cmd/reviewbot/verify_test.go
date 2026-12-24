@@ -65,13 +65,17 @@ func verifyFinding(body, severity string) map[string]any {
 	}
 }
 
+// verifyTimeout은 rules/review.yaml의 verifier.timeout_seconds와 같다. 응답 정리는 CPU를 쓰므로
+// 부하가 큰 장비에서 -race로 돌리면 30초를 넘는다. 시간 초과를 보는 테스트는 따로 줄인다.
+const verifyTimeout = 480
+
 // newVerifyCase는 head에서 a.go를 더한 저장소에 context를 돌린 것이다.
 func newVerifyCase(t *testing.T) *verifyCase {
 	t.Helper()
 	ctx := newContextFixture(t, map[string]string{"AGENTS.md": "base rule\n"}, map[string]string{"a.go": verifyHead})
 	return &verifyCase{
 		repo: ctx.repo, base: ctx.base, head: ctx.head, contextDir: ctx.contextDir, findings: []map[string]any{verifyFinding("지적", "high")},
-		provider: fakeProvider, key: "test-key", maxFindings: 20, maxBytes: 1 << 18, timeout: 30, reply: answer(sourceClaim),
+		provider: fakeProvider, key: testModelKey, maxFindings: 20, maxBytes: 1 << 18, timeout: verifyTimeout, reply: answer(sourceClaim),
 	}
 }
 
@@ -86,7 +90,9 @@ type verifyRun struct {
 
 func (c *verifyCase) verify(t *testing.T) verifyRun {
 	t.Helper()
-	t.Setenv(modelKeyEnv, c.key)
+	if c.key != testModelKey {
+		t.Setenv(modelKeyEnv, c.key)
+	}
 	dir := t.TempDir()
 	rules := filepath.Join(dir, "rules")
 	if err := os.Mkdir(rules, 0o700); err != nil {
@@ -397,6 +403,7 @@ func TestVerifyFailureNeverPublishesStatement(t *testing.T) {
 // TestVerifyLargeCounterexamplesReachPlan은 이슈 완료 조건이다. 모델이 큰 반례를 내도 verdicts.json이
 // 분석 artifact의 항목 한도를 넘지 않아 plan이 지적을 게시한다.
 func TestVerifyLargeCounterexamplesReachPlan(t *testing.T) {
+	t.Parallel()
 	const count = 20 // 저장소 규칙의 max_findings
 	c := newVerifyCase(t)
 	c.findings = nil
@@ -415,6 +422,7 @@ func TestVerifyLargeCounterexamplesReachPlan(t *testing.T) {
 // TestVerifyLargeEvidenceReachesPlan은 이슈 완료 조건이다(#55). U+2028은 JSON에서 세 바이트가 여섯 바이트로 늘어난다.
 // 근거를 그 글자로 응답 한도까지 채워도 verdicts.json이 분석 artifact의 항목 한도를 넘지 않는다.
 func TestVerifyLargeEvidenceReachesPlan(t *testing.T) {
+	t.Parallel()
 	const (
 		count  = 20 // 저장소 규칙의 max_findings
 		filler = "\u2028"
@@ -439,6 +447,7 @@ func TestVerifyLargeEvidenceReachesPlan(t *testing.T) {
 		}), "confirmed_by_source:"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			vc := newVerifyCase(t)
 			vc.findings = nil
 			for i := range count {
