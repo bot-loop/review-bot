@@ -293,6 +293,7 @@ MODEL_API_KEY=… reviewbot verify --context <폴더> --repo-dir <폴더> --find
 - 테스트 이름과 로그 줄은 합이 2000바이트를 넘으면 버린다. 테스트 등급은 나오지 않는다
 - 지적 하나에 판정은 하나다. `verdicts.json`에 같은 id가 둘이면 `plan`이 거부한다. 모델 동의 수는 등급에 쓰지 않는다
 - 동시에 4개까지 부른다. `verifier.max_findings`를 넘는 지적(심각도 낮은 쪽)은 부르지 않고 `unverified`다. 시간 제한은 전체에 건다. 32KiB를 넘는 응답은 읽지 않는다
+- `verifier.max_findings`는 1~23이다. 24부터는 판정이 모두 가장 클 때 `verdicts.json`이 artifact 항목 한도 1MiB를 넘어 규칙 파일 오류로 거부한다
 - 호출 오류·시간 초과·형식 오류는 해당 지적을 `unverified`로 두고 종료 코드 0이다. run 파일의 `status`는 `failure`·`timeout`·`undecidable`
 - 키 없음, 모르는 제공자, `customer`, 입력 해석 불가는 `verdicts.json` 없이 종료 코드 1이다
 

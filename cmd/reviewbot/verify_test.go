@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/bot-loop/review-bot/finding"
 	"github.com/bot-loop/review-bot/model"
+	"github.com/bot-loop/review-bot/policy"
 	"github.com/bot-loop/review-bot/verify"
 )
 
@@ -463,6 +465,76 @@ func TestVerifyLargeEvidenceReachesPlan(t *testing.T) {
 				t.Errorf("댓글 %d개, 지적 %d건", len(rv.Comments), len(judged.Accepted))
 			}
 		})
+	}
+}
+
+// largestClaim은 응답 한도 안에서 판정 하나를 가장 크게 만드는 응답이다. U+2028은 응답의 세 바이트가 verdicts.json에서
+// 여섯 바이트가 되고, 이스케이프한 제어 문자는 길이 한도에서 한 바이트로 세지만 파일에서는 여섯 바이트다.
+// 근거를 20개로 나누면 들여쓰기도 가장 많이 붙는다.
+func largestClaim(t *testing.T) string {
+	t.Helper()
+	const (
+		wide    = "\u2028"
+		control = `\u0001`
+	)
+	// 해석 뒤 500바이트씩 20개로 근거 한도 10000바이트를 채운다.
+	quote := `{"line":4,"quote":"` + strings.Repeat(wide, 166) + strings.Repeat(control, 2) + `"}`
+	quotes := strings.Join(slices.Repeat([]string{quote}, 20), ",")
+	logLine := strings.Repeat(control, 2000)
+	for n := 0; 3*n <= verify.MaxCounterexampleBytes; n++ {
+		counterexample := strings.Repeat(wide, n) + strings.Repeat(control, verify.MaxCounterexampleBytes-3*n)
+		text := `{"evidence":[` + quotes + `],"counterexample":"` + counterexample +
+			`","test":{"name":"","log_line":"` + logLine + `"},"claim":"supports"}`
+		if len(text) <= maxClaimBytes {
+			return text
+		}
+	}
+	t.Fatal("응답 한도에 드는 반례가 없다")
+	return ""
+}
+
+// TestVerifyMaxFindingsReachesPlan은 이슈 완료 조건이다(#82). 규칙이 허용하는 가장 큰 max_findings에서 모든 응답이
+// 판정을 가장 크게 만들고 나머지 지적이 over_limit으로 남아도 plan이 verdicts.json을 읽는다.
+func TestVerifyMaxFindingsReachesPlan(t *testing.T) {
+	t.Parallel()
+	const count = 100 // finding.Validate가 받는 지적 수의 한도
+	c := newVerifyCase(t)
+	c.maxFindings = policy.MaxVerifierFindings
+	c.findings = nil
+	for i := range count {
+		c.findings = append(c.findings, verifyFinding(fmt.Sprintf("지적 %d", i), "high"))
+	}
+	c.reply = answer(largestClaim(t))
+	got := c.verify(t)
+	got.expectVerdicts(t, append(
+		slices.Repeat([]string{"unverified:evidence_mismatch"}, policy.MaxVerifierFindings),
+		slices.Repeat([]string{"unverified:over_limit"}, count-policy.MaxVerifierFindings)...)...)
+	// 한도에 걸려 버려진 값이 있으면 가장 큰 판정이 아니다.
+	if v := got.file.Verdicts[0]; len(v.Evidence) != 20 || v.Test == nil || len(v.Counterexample) != verify.MaxCounterexampleBytes {
+		t.Fatalf("근거 %d개, test 있음 %t, 반례 %d바이트", len(v.Evidence), v.Test != nil, len(v.Counterexample))
+	}
+	if size := len(readSource(t, got.out)); size > maxFindingsBytes {
+		t.Errorf("verdicts.json이 %d바이트다", size)
+	}
+	if _, judged := c.plan(t, got); len(judged.Accepted) != count {
+		t.Errorf("지적 %d건", len(judged.Accepted))
+	}
+}
+
+// TestVerifyRejectsMaxFindingsAboveLimit은 상한을 넘는 설정이 모델을 부르기 전에 막히는지 본다(#82).
+func TestVerifyRejectsMaxFindingsAboveLimit(t *testing.T) {
+	t.Parallel()
+	c := newVerifyCase(t)
+	c.maxFindings = policy.MaxVerifierFindings + 1
+	got := c.verify(t)
+	if got.code != exitInput || got.run.Status != "failure" || got.run.Reason != "bad_input" || len(got.client.requests) != 0 {
+		t.Errorf("code=%d run=%+v requests=%d", got.code, got.run, len(got.client.requests))
+	}
+	if !strings.Contains(got.stderr, "max_findings") {
+		t.Errorf("stderr = %q", got.stderr)
+	}
+	if _, err := os.Stat(got.out); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("verdicts.json이 남았다: %v", err)
 	}
 }
 
