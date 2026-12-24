@@ -355,24 +355,34 @@ func keepScored(old, cur *weekly.Decision) *weekly.Decision {
 	return cur
 }
 
-// keepCovered는 이번에 자리를 찾지 못한 지적(unlocated)을 앞선 실행의 covered_by대로 남긴다.
-// 빼면 지적이 덮은 후속 변경이 놓침으로 바뀐다.
-func keepCovered(old, cur *score.Followup, unlocated map[string]bool) {
-	if old == nil {
+// keepCovered는 이번에 자리를 찾지 못한 지적(CoveredUnknown)을 앞선 실행의 판정대로 남긴다.
+// 덮은 지적은 CoveredBy에 두고, 덮지 않았다고 판정한 지적은 뺀다. 앞선 판정이 없으면 CoveredUnknown에 남긴다.
+func keepCovered(old weekly.PR, cur *score.Followup) {
+	if old.Followup == nil {
 		return
+	}
+	scored := map[string]bool{}
+	for _, f := range old.Findings {
+		scored[f.ID] = true
 	}
 	for i := range cur.Candidates {
 		c := &cur.Candidates[i]
-		for _, prev := range old.Candidates {
-			if prev.ID != c.ID {
-				continue
-			}
-			for _, id := range prev.CoveredBy {
-				if unlocated[id] {
-					c.CoveredBy = append(c.CoveredBy, id)
-				}
+		j := slices.IndexFunc(old.Followup.Candidates, func(p score.Candidate) bool { return p.ID == c.ID })
+		if j < 0 {
+			continue
+		}
+		prev := old.Followup.Candidates[j]
+		unknown := []string{}
+		for _, id := range c.CoveredUnknown {
+			switch {
+			case slices.Contains(prev.CoveredBy, id):
+				c.CoveredBy = append(c.CoveredBy, id)
+			// CoveredUnknown이 null인 기록은 이 필드가 생기기 전 것이라 덮지 않았다는 근거가 없다.
+			case !scored[id] || prev.CoveredUnknown == nil || slices.Contains(prev.CoveredUnknown, id):
+				unknown = append(unknown, id)
 			}
 		}
+		c.CoveredUnknown = unknown
 		slices.Sort(c.CoveredBy)
 	}
 }
@@ -380,7 +390,7 @@ func keepCovered(old, cur *score.Followup, unlocated map[string]bool) {
 // scorePR은 지적과 사람 댓글을 채점해 pr에 적는다. 창이 안 끝난 채점만 null로 두고 다른 오류는 실패다.
 // pr.Findings에 남은 값과 old의 값은 커밋이 없어 다시 재지 못할 때 그대로 둔다.
 func scorePR(ctx context.Context, a collectArgs, pr *weekly.PR, old weekly.PR, human []score.Item, pulls []score.Pull, now time.Time) error {
-	// 지적이 0건이어도 입력은 있으므로 covered_by는 null이 아니라 []이다.
+	// 지적이 0건이어도 입력은 있으므로 covered_by와 covered_unknown은 null이 아니라 []이다.
 	bot := []score.Item{}
 	for _, f := range pr.Findings {
 		bot = append(bot, score.Item{
@@ -407,10 +417,8 @@ func scorePR(ctx context.Context, a collectArgs, pr *weekly.PR, old weekly.PR, h
 		}
 		return x, y
 	}
-	unlocated := map[string]bool{}
 	for i := range pr.Findings {
 		f := &pr.Findings[i]
-		unlocated[f.ID] = applied.Scores[i].Undecidable == score.ReasonCommitMissing
 		x, y := decisions(i)
 		f.Applied, f.Outdated = keepScored(f.Applied, x), keepScored(f.Outdated, y)
 	}
@@ -433,7 +441,7 @@ func scorePR(ctx context.Context, a collectArgs, pr *weekly.PR, old weekly.PR, h
 	case err != nil:
 		return err
 	default:
-		keepCovered(old.Followup, &followup, unlocated)
+		keepCovered(old, &followup)
 		pr.Followup = &followup
 	}
 	return nil
