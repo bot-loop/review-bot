@@ -106,6 +106,7 @@ func TestLoadRejects(t *testing.T) {
 		{"review_no_verifier", noSeverityRules, review("0.7") + goodFinder, "verifier의"},
 		{"verifier_missing_key", noSeverityRules, review("0.7") + goodFinder + "verifier: {max_findings: 1, max_file_bytes: 1, max_output_tokens: 1}\n", "모두 있어야"},
 		{"verifier_zero_findings", noSeverityRules, verifier("0", "1", "1", "1"), "1 이상"},
+		{"verifier_many_findings", noSeverityRules, verifier("24", "1", "1", "1"), "max_findings는 23 이하"},
 		{"verifier_zero_bytes", noSeverityRules, verifier("1", "0", "1", "1"), "1 이상"},
 		{"verifier_zero_output", noSeverityRules, verifier("1", "1", "0", "1"), "1 이상"},
 		{"verifier_zero_timeout", noSeverityRules, verifier("1", "1", "1", "0"), "1 이상"},
@@ -129,6 +130,14 @@ func TestLoadRejects(t *testing.T) {
 				t.Errorf("err = %q, want %q를 담은 한 줄", err, c.want)
 			}
 		})
+	}
+}
+
+// max_findings는 상한과 같은 값까지 받는다(#82). 하나 더 큰 값은 TestLoadRejects가 본다.
+func TestLoadAcceptsMaxVerifierFindings(t *testing.T) {
+	r := load(t, noSeverityRules, strings.Replace(goodReview, "max_findings: 2\n", "max_findings: 23\n", 1))
+	if got := r.Verifier().MaxFindings; got != 23 {
+		t.Errorf("max_findings = %d", got)
 	}
 }
 

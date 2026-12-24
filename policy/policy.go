@@ -99,6 +99,10 @@ type reviewDoc struct {
 // maxTimeoutSeconds는 모델 호출 시간 제한의 상한이다.
 const maxTimeoutSeconds = 900
 
+// MaxVerifierFindings는 verifier.max_findings의 상한이다. 응답 한도까지 채운 판정이 이 수만큼 있어도 verdicts.json이
+// 분석 artifact의 항목 한도 1MiB를 넘지 않는 가장 큰 값이다. 판정의 길이 한도나 지적 수 한도를 바꾸면 다시 잰다.
+const MaxVerifierFindings = 23
+
 // Load는 dir의 severity.yaml과 review.yaml을 읽는다. 읽기 실패는 *fs.PathError를 감싸고,
 // 그 밖의 오류는 내용이 틀린 것이다. 내용 오류는 위치와 종류만 적고 값을 옮기지 않는다.
 // 모든 키가 필수이고 기본값은 없다.
@@ -275,6 +279,9 @@ func verifierLimits(doc reviewDoc) (Verifier, error) {
 	}
 	if v.MaxFindings < 1 || v.MaxFileBytes < 1 || v.MaxOutputTokens < 1 || v.TimeoutSeconds < 1 || v.TimeoutSeconds > maxTimeoutSeconds {
 		return Verifier{}, fmt.Errorf("verifier의 값은 1 이상이고 timeout_seconds는 %d 이하여야 한다", maxTimeoutSeconds)
+	}
+	if v.MaxFindings > MaxVerifierFindings {
+		return Verifier{}, fmt.Errorf("verifier.max_findings는 %d 이하여야 한다", MaxVerifierFindings)
 	}
 	return v, nil
 }
