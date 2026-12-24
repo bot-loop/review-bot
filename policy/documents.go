@@ -108,10 +108,10 @@ func documentRules(doc documentsDoc) (Documents, error) {
 			return fail("paths가 비었다")
 		}
 		rule := documentRule{kind: in.Kind}
-		for _, pattern := range in.Paths {
+		for j, pattern := range in.Paths {
 			segs, err := compileGlob(pattern)
 			if err != nil {
-				return fail(fmt.Sprintf("glob %q: %v", pattern, err))
+				return fail(fmt.Sprintf("paths[%d]: glob: %v", j, err))
 			}
 			rule.paths = append(rule.paths, segs)
 		}

@@ -156,6 +156,54 @@ func TestLoadParseErrorHidesInput(t *testing.T) {
 	}
 }
 
+// 폴더 이름과 해석을 지난 값도 PR 작성자가 쓴 것이다. 문구 전체를 비교해 값이 나오지 않는지 본다.
+func TestLoadValueErrorHidesInput(t *testing.T) {
+	const secret = "ghp_FAKESECRETVALUE\x1b"
+	const badEntry = "이름 순 2번째 항목: 정답 폴더에는 README.md와 사례 폴더만 둔다. 사례 이름은 소문자·숫자·-로 64자까지다"
+	t.Run("folder", func(t *testing.T) {
+		root, _ := copyCase(t)
+		// README.md가 이름 순으로 앞에 온다.
+		write(t, filepath.Join(root, "README.md"), "설명\n")
+		if err := os.Mkdir(filepath.Join(root, secret), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(root); err == nil || err.Error() != badEntry {
+			t.Errorf("err = %q, want %q", err, badEntry)
+		}
+	})
+	t.Run("file", func(t *testing.T) {
+		root, _ := copyCase(t)
+		write(t, filepath.Join(root, "README.md"), "설명\n")
+		write(t, filepath.Join(root, secret), "x")
+		if _, err := Load(root); err == nil || err.Error() != badEntry {
+			t.Errorf("err = %q, want %q", err, badEntry)
+		}
+	})
+	for _, c := range []struct{ name, file, old, want string }{
+		{"repository", caseFile, "example/repo", "case.yaml: repository는 owner/name이어야 한다"},
+		{"sha", caseFile, "0000000000000000000000000000000000000002", "case.yaml: base_sha와 head_sha는 커밋 해시여야 한다"},
+		{"origin", caseFile, "synthetic", "case.yaml: origin은 synthetic이나 history여야 한다"},
+		{"approver", expectedFile, "[]", "expected.yaml: approved_by는 사람의 GitHub 계정 이름이어야 한다"},
+		{"id", expectedFile, "id: nil-response", "expected.yaml: findings[0]: id는 겹치지 않는 소문자·숫자·- 이름이어야 한다"},
+		{"path", expectedFile, "app/client.go", "expected.yaml: findings[0]: 봇 지적이 될 수 없는 자리다 [bad_path]"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root, dir := copyCase(t)
+			value := `"ghp_FAKESECRETVALUE\e"`
+			switch c.name {
+			case "approver":
+				value = "[" + value + "]"
+			case "id":
+				value = "id: " + value
+			}
+			edit(t, filepath.Join(dir, c.file), c.old, value)
+			if _, err := Load(root); err == nil || err.Error() != "사례 nil-response: "+c.want {
+				t.Errorf("err = %q, want %q", err, c.want)
+			}
+		})
+	}
+}
+
 func TestLoadMissingDir(t *testing.T) {
 	_, err := Load(filepath.Join(t.TempDir(), "none"))
 	if pathErr := (*fs.PathError)(nil); !errors.As(err, &pathErr) {

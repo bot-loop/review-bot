@@ -115,6 +115,16 @@ func TestLoadMeasureRejects(t *testing.T) {
 	}
 }
 
+// 정규식 라이브러리의 오류는 패턴을 인용한다. 문구 전체를 비교해 값이 나오지 않는지 본다.
+func TestLoadMeasureValueErrorHidesInput(t *testing.T) {
+	dir := t.TempDir()
+	writeRules(t, dir, measureFile, strings.Replace(goodMeasure, "['^fix:']", `["^fix:", "[\eghp_FAKESECRETVALUE"]`, 1))
+	const want = "measure.yaml: followup.fix_titles[1]: 정규식 문법이 맞지 않는다"
+	if _, err := LoadMeasure(dir); err == nil || err.Error() != want {
+		t.Errorf("err = %q, want %q", err, want)
+	}
+}
+
 func TestMeasureDoesNotChangeRuleVersion(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{severityFile, reviewFile} {

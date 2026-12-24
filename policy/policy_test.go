@@ -149,6 +149,30 @@ func TestLoadParseErrorHidesInput(t *testing.T) {
 	}
 }
 
+// 해석을 지난 값도 PR 작성자가 쓴 것이다. 값 검사의 오류는 위치와 종류만 적는다.
+func TestLoadValueErrorHidesInput(t *testing.T) {
+	const secret = `\eghp_FAKESECRETVALUE`
+	for _, c := range []struct{ name, rule, want string }{
+		{"glob", `{paths: ["a", "` + secret + `["], max: low}`, "severity.yaml: rules[0]: paths[1]: glob: syntax error in pattern"},
+		{"glob_empty_segment", `{paths: ["` + secret + `//a"], max: low}`, "severity.yaml: rules[0]: paths[0]: glob: 빈 조각"},
+		{"max", `{paths: ["a"], max: "` + secret + `"}`, "severity.yaml: rules[0]: max: 모르는 심각도"},
+		{"min", `{paths: ["a"], max: low, min: "` + secret + `"}`, "severity.yaml: rules[0]: min: 모르는 심각도"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := Load(rulesDir(t, "version: 1\nrules:\n  - "+c.rule+"\n", goodReview)); err == nil || err.Error() != c.want {
+				t.Errorf("err = %q, want %q", err, c.want)
+			}
+		})
+	}
+	t.Run("audience", func(t *testing.T) {
+		review := strings.Replace(goodReview, "audience: author", `audience: "`+secret+`"`, 1)
+		const want = "review.yaml: publish.audience는 author나 everyone여야 한다"
+		if _, err := Load(rulesDir(t, noSeverityRules, review)); err == nil || err.Error() != want {
+			t.Errorf("err = %q, want %q", err, want)
+		}
+	})
+}
+
 func TestLoadMissingFile(t *testing.T) {
 	for _, name := range []string{severityFile, reviewFile} {
 		dir := rulesDir(t, noSeverityRules, goodReview)
