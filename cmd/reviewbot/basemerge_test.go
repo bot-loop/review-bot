@@ -124,6 +124,14 @@ func TestGateBaseMergeWithChange(t *testing.T) {
 		return newMergeCase(t, map[string]string{"f.txt": mergeStart, "other.txt": "o\n"},
 			map[string]string{"f.txt": mergeFeature}, map[string]string{"f.txt": ""})
 	}
+	// base의 파일 끝에 p1을 적은 시작 표식이 있다.
+	unclosedMarker := func(t *testing.T) mergeCase {
+		c := conflictCase(t)
+		c.git("checkout", "-q", "main")
+		c.base = c.commit(map[string]string{"f.txt": mergeMain + "<<<<<<< " + c.reviewed + "\ntail\n"})
+		c.git("checkout", "-q", "feature")
+		return c
+	}
 	cases := map[string]func(*testing.T) (mergeCase, string){
 		"new_line_in_conflict": resolve(map[string]string{"f.txt": "a\nfeature\nnew\nc\n"}),
 		"edit_outside":         resolve(map[string]string{"f.txt": "changed\nfeature\nc\n"}),
@@ -168,13 +176,15 @@ func TestGateBaseMergeWithChange(t *testing.T) {
 			// 첫 =======를 경계로 읽으면 p1 쪽과 같아 보이지만 실제로는 줄 하나를 지운 결과다.
 			return c, c.merge(map[string]string{"f.txt": "a\ntitle\nc\n"})
 		},
-		// base의 파일 끝에 p1을 적은 시작 표식이 있다. 닫히지 않은 구간으로 읽으면 표식 줄과 그 뒤를 지워도 해소로 보인다.
+		// 닫히지 않은 구간으로 읽으면 표식 줄과 그 뒤를 지워도 해소로 보인다.
 		"unclosed_marker_in_base": func(t *testing.T) (mergeCase, string) {
-			c := conflictCase(t)
-			c.git("checkout", "-q", "main")
-			c.base = c.commit(map[string]string{"f.txt": mergeMain + "<<<<<<< " + c.reviewed + "\ntail\n"})
-			c.git("checkout", "-q", "feature")
+			c := unclosedMarker(t)
 			return c, c.merge(map[string]string{"f.txt": mergeFeature})
+		},
+		// 짝 불일치를 무시하면 견줄 구간이 하나도 없어 빈 파일이 해소로 보인다.
+		"unclosed_marker_emptied": func(t *testing.T) (mergeCase, string) {
+			c := unclosedMarker(t)
+			return c, c.merge(map[string]string{"f.txt": ""})
 		},
 		"p2_outside_base": func(t *testing.T) (mergeCase, string) {
 			c := conflictCase(t)
