@@ -66,6 +66,10 @@ const (
 	pytestID = `(?P<name>[^\s\[]+::[^\s\[]+(?:\[.*?\])?)`
 	// xdistPrefix는 pytest-xdist가 결과 앞에 붙이는 작업자와 진행률이다.
 	xdistPrefix = `(?:\[gw\d+\] \[ *\d+%\] )?`
+	// unittestID는 unittest의 테스트 식별자다. 괄호 안은 클래스 경로이고, subTest의 메시지와 매개변수가 뒤에 붙는다.
+	unittestID = `(?P<name>[^\s()]+ \([^\s()]+\)(?: \[.*\])?(?: \(.*\))?)`
+	// checkTime은 체크 표시를 쓰는 도구가 이름 뒤에 붙이는 걸린 시간이다.
+	checkTime = ` +(?:\(\d+(?:\.\d+)? ?m?s\)|\d+(?:\.\d+)?m?s)`
 )
 
 // resultForms는 테스트 하나의 결과를 적는 로그 줄의 형식이다. 줄 전체와 맞아야 한다.
@@ -78,12 +82,23 @@ var resultForms = []*regexp.Regexp{
 	// pytest 요약, pytest-xdist. 메시지는 실패 줄에만 붙는다. 통과 줄은 끝까지가 식별자다.
 	regexp.MustCompile(`^` + xdistPrefix + `(?P<mark>PASSED) ` + pytestID + `$`),
 	regexp.MustCompile(`^` + xdistPrefix + `(?P<mark>FAILED) ` + pytestID + `(?: - .*)?$`),
+	// gotestsum의 testname 형식과 실패 요약. 요약의 식별자는 패키지와 테스트 이름이다.
+	regexp.MustCompile(`^(?P<mark>PASS|FAIL) (?P<name>\S+) \(\d+\.\d+s\)$`),
+	regexp.MustCompile(`^=== (?P<mark>FAIL): (?P<name>\S+ \S+) \(\d+\.\d+s\)$`),
+	// unittest -v와 실패 요약. ERROR는 준비 단계와 모듈 읽기의 오류에도 쓰여 읽지 않는다.
+	// 이름이 test인 메서드의 줄이 cargo test 형식과도 맞아 그보다 앞에 둔다.
+	regexp.MustCompile(`^` + unittestID + ` \.\.\. (?P<mark>ok|FAIL)$`),
+	regexp.MustCompile(`^(?P<mark>FAIL): ` + unittestID + `$`),
+	// cargo-nextest. 식별자는 바이너리와 테스트 이름이다. TRY가 붙은 줄은 재시도 중의 결과라 맞지 않는다.
+	regexp.MustCompile(`^(?P<mark>PASS|FAIL) \[ *\d+\.\d+s\](?: \( *\d+/\d+\))? (?P<name>\S+ \S+)$`),
 	// cargo test
 	regexp.MustCompile(`^test (?P<name>.+?)(?: - should panic)? \.\.\. (?P<mark>ok|FAILED)$`),
 	// TAP
 	regexp.MustCompile(`^(?P<mark>not ok|ok) +\d+ +(?:- +)?(?P<name>.+?)(?: +# time=\S+)?$`),
-	// 체크 표시를 쓰는 도구. 뒤에 걸린 시간이 붙을 수 있다.
-	regexp.MustCompile(`^(?P<mark>[✕✖✗✘×✓✔]) +(?P<name>.+?)(?: +(?:\(\d+(?:\.\d+)? ?m?s\)|\d+(?:\.\d+)?m?s))?$`),
+	// 체크 표시를 쓰는 도구. 뒤에 걸린 시간이 붙을 수 있다. 표기 뒤가 두 칸인 줄은 gotestsum의 패키지 결과다.
+	regexp.MustCompile(`^(?P<mark>[✕✗✘×✓✔]) (?P<name>\S.*?)(?:` + checkTime + `)?$`),
+	// ✖는 제목 줄(node의 "✖ failing tests:")과 집계 줄(eslint의 "✖ 2 problems")에도 쓰여 걸린 시간이 있어야 한다.
+	regexp.MustCompile(`^(?P<mark>✖) (?P<name>\S.*?)` + checkTime + `$`),
 }
 
 // passMarks는 resultForms의 mark 가운데 통과를 뜻하는 것이다. 나머지는 실패다.
@@ -91,6 +106,9 @@ var passMarks = []string{"PASS", "PASSED", "ok", "✓", "✔"}
 
 // skipDirective는 TAP의 건너뜀·할 일 표시다. 붙은 줄은 "ok"여도 통과가 아니고 "not ok"여도 실패가 아니다.
 var skipDirective = regexp.MustCompile(`(?i)(?:^|\s)#\s*(?:skip|todo)`)
+
+// colorCode는 터미널 색상·굵기 제어열(SGR)이다. 화면을 옮기거나 지우는 다른 제어열은 넣지 않는다.
+var colorCode = regexp.MustCompile(`\x1b\[[0-9;:]*m`)
 
 const (
 	maxEvidence = 20
@@ -263,17 +281,19 @@ func sourceHolds(f finding.Finding, lines []string, evidence, kept []Evidence) b
 }
 
 // testHolds는 test job이 want 상태이고, 옮긴 로그 줄이 로그에 있으며, 그 줄이 이름 붙은 테스트의
-// 같은 결과를 적은 줄인지 본다.
+// 같은 결과를 적은 줄인지 본다. 로그 줄과 이름은 색상 코드를 지우고 대조한다.
 func testHolds(t Test, want string, ref *TestRef) bool {
 	if ref == nil || t.Status != want {
 		return false
 	}
-	line := strings.TrimSpace(ref.LogLine)
-	if len(ref.Name) < minTestNameBytes || lineOutcome(line, ref.Name) != want {
+	line, name := strings.TrimSpace(stripColor(ref.LogLine)), stripColor(ref.Name)
+	if len(name) < minTestNameBytes || lineOutcome(line, name) != want {
 		return false
 	}
-	return slices.ContainsFunc(strings.Split(t.LogTail, "\n"), func(l string) bool { return strings.TrimSpace(l) == line })
+	return slices.ContainsFunc(strings.Split(stripColor(t.LogTail), "\n"), func(l string) bool { return strings.TrimSpace(l) == line })
 }
+
+func stripColor(s string) string { return colorCode.ReplaceAllString(s, "") }
 
 // lineOutcome은 로그 줄이 적은 name의 결과다. 줄이 resultForms의 형식이 아니거나 그 줄의 테스트 식별자
 // 전체가 name과 다르면 빈 값이다.

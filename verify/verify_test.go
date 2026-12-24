@@ -156,6 +156,73 @@ func TestJudgeTestLineOutcome(t *testing.T) {
 		{"reads # TODO", "✔ reads # TODO", none},
 		{"reads #12", "ok 3 - reads #12", pass},
 		{`reads \# todo`, `ok 3 - reads \# todo`, pass},
+		// 체크 표시 형식의 제목·집계·패키지 줄은 테스트 하나의 결과가 아니다(#81).
+		{"failing tests:", "✖ failing tests:", none},
+		{"failing tests:", "✖ failing tests: (0.049292ms)", fail},
+		{"2 problems (2 errors, 0 warnings)", "✖ 2 problems (2 errors, 0 warnings)", none},
+		{"example", "✖  example (226ms)", none},
+		{" example", "✖  example (226ms)", none},
+		{"example", "✓  example (226ms)", none},
+		{" example", "✓  example (226ms)", none},
+		{"✖ reads empty", "✖ reads empty (5 ms)", none},
+		{"reads empty", "log ✖ reads empty (5 ms)", none},
+		// unittest(#81). 실패 요약의 줄은 -v 없이도 나온다.
+		{"test_x (tests.test_a.A.test_x)", "test_x (tests.test_a.A.test_x) ... FAIL", fail},
+		{"test_x (tests.test_a.A.test_x)", "test_x (tests.test_a.A.test_x) ... ok", pass},
+		{"test_x (tests.test_a.A.test_x)", "FAIL: test_x (tests.test_a.A.test_x)", fail},
+		{"test_x (test_a.A.test_x) [m] (i=1)", "  test_x (test_a.A.test_x) [m] (i=1) ... FAIL", fail},
+		{"test_x (test_a.A.test_x) [m] (i=1)", "FAIL: test_x (test_a.A.test_x) [m] (i=1)", fail},
+		{"test_x (test_a.A.test_x) (s='a ... ok')", "test_x (test_a.A.test_x) (s='a ... ok') ... FAIL", fail},
+		{"test_x (test_a.A.test_x)", "FAIL: test_x (test_a.A.test_x) [m] (i=1)", none},
+		{"test_x", "test_x (test_a.A.test_x) ... FAIL", none},
+		{"test (test_a.A.test)", "test (test_a.A.test) ... ok", pass},
+		{"test_x (test_a.A.test_x)", "test_x (test_a.A.test_x) ... ERROR", none},
+		{"test_x (test_a.A.test_x)", "ERROR: test_x (test_a.A.test_x)", none},
+		{"setUpClass (test_a.A)", "ERROR: setUpClass (test_a.A)", none},
+		{"test_x (test_a.A.test_x)", "test_x (test_a.A.test_x) ... skipped 'no db ... ok'", none},
+		{"test_x (test_a.A.test_x)", "test_x (test_a.A.test_x) ... expected failure", none},
+		{"test_x (test_a.A.test_x)", "test_x (test_a.A.test_x) ... unexpected success", none},
+		{"Reads empty input.", "Reads empty input. ... ok", none},
+		{"test_x (test_a.A.test_x)", "log test_x (test_a.A.test_x) ... ok", none},
+		{"test_x (test_a.A.test_x)", "test_x (test_a.A.test_x) ... ok FAIL", none},
+		{"test_x (test_a.A.test_x)", "log FAIL: test_x (test_a.A.test_x)", none},
+		{"test_x (test_a.A.test_x)", "FAIL: test_x (test_a.A.test_x) ok", none},
+		// gotestsum(#81). 묶음마다 앞줄은 testname 형식, 뒷줄은 실패 요약이다.
+		{"in.TestX/a_b", "PASS in.TestX/a_b (0.00s)", pass},
+		{"TestX/PASS", "FAIL TestX/PASS (0.00s)", fail},
+		{"in TestX/PASS", "=== FAIL: in TestX/PASS (0.00s)", fail},
+		{". TestX", "=== FAIL: . TestX (0.00s)", fail},
+		{"TestX", "FAIL in.TestX (0.00s)", none},
+		{"TestX", "=== FAIL: in TestX (0.00s)", none},
+		{"TestX", "SKIP TestX (0.00s)", none},
+		{". TestX", "=== SKIP: . TestX (0.00s)", none},
+		{"broken", "FAIL broken", none},
+		{"broken", "=== FAIL: broken  (0.00s)", none},
+		{"broken ", "=== FAIL: broken  (0.00s)", none},
+		{"TestX", "FAIL TestX (-1.00s)", none},
+		{". TestX", "=== FAIL: . TestX (unknown)", none},
+		{"TestX", "PASS TestX (re-run 1) (0.00s)", none},
+		{"TestX", "log PASS TestX (0.00s)", none},
+		{"TestX", "PASS TestX (0.00s) FAIL", none},
+		{". TestX", "log === FAIL: . TestX (0.00s)", none},
+		{". TestX", "=== FAIL: . TestX (0.00s) PASS", none},
+		// cargo-nextest(#81).
+		{"demo tests::bad", "        FAIL [   0.015s] (3/6) demo tests::bad", fail},
+		{"demo::it reads", "        PASS [   0.015s] ( 5/16) demo::it reads", pass},
+		{"demo tests::good", "        PASS [   0.004s] demo tests::good", pass},
+		{"tests::bad", "FAIL [   0.015s] (3/6) demo tests::bad", none},
+		{"demo tests::bad", "TRY 1 FAIL [   0.015s] (───) demo tests::bad", none},
+		{"demo tests::bad", "TRY 2 FAIL [   0.010s] (5/6) demo tests::bad", none},
+		{"demo tests::bad", "FLAKY 2/2 [   0.010s] (6/6) demo tests::bad", none},
+		{"demo tests::bad", "SIGABRT [   0.017s] (4/6) demo tests::bad", none},
+		{"demo tests::bad", "SKIP [         ] (───) demo tests::bad", none},
+		{"demo tests::bad", "log PASS [   0.015s] (3/6) demo tests::bad", none},
+		{"demo tests::bad", "PASS [   0.015s] (3/6) demo tests::bad FAIL", none},
+		{"demo", "PASS [   0.015s] (3/6) demo", none},
+		{"demo tests::bad FAIL", "PASS [   0.015s] (3/6) demo tests::bad FAIL", none},
+		// 형식에 넣지 않은 줄. 번호 없는 TAP 줄은 일반 문장과 구분되지 않는다.
+		{"reads empty", "ok - reads empty", none},
+		{"reads empty", "not ok - reads empty", none},
 		// 짧은 이름.
 		{"ab", "ok 3 - ab", none},
 		{"abc", "ok 3 - abc", pass},
@@ -178,6 +245,51 @@ func TestJudgeTestLineOutcome(t *testing.T) {
 				expect(t, Judge(target, lines, result, refuted), RefutedByTest, "")
 			} else {
 				expect(t, Judge(target, lines, result, refuted), Unverified, ReasonSourceRefutation)
+			}
+		})
+	}
+}
+
+// 색상 코드는 지우고 대조한다(#81). 모델이 코드를 옮기든 빼든 같은 결과다.
+func TestJudgeIgnoresLogColor(t *testing.T) {
+	const pass, fail, none = "pass", "fail", "none"
+	for name, c := range map[string]struct{ log, line, id, outcome string }{
+		"node_fail":     {"\x1b[31m✖ reads bad \x1b[90m(0.41ms)\x1b[39m\x1b[39m", "✖ reads bad (0.41ms)", "reads bad", fail},
+		"node_pass":     {"  \x1b[32m✔ reads ok \x1b[90m(0.05ms)\x1b[39m\x1b[39m", "✔ reads ok (0.05ms)", "reads ok", pass},
+		"node_title":    {"\x1b[31m✖ failing tests:\x1b[39m", "✖ failing tests:", "failing tests:", none},
+		"node_todo":     {"\x1b[31m✖ reads \x1b[90m(0.06ms)\x1b[39m # TODO\x1b[39m", "✖ reads (0.06ms) # TODO", "reads", none},
+		"nextest":       {"\x1b[31;1m        FAIL\x1b[0m [   0.011s] (3/6) \x1b[35;1mdemo\x1b[0m \x1b[36mtests\x1b[0m\x1b[36m::\x1b[0m\x1b[34;1mbad\x1b[0m", "FAIL [   0.011s] (3/6) demo tests::bad", "demo tests::bad", fail},
+		"unittest":      {"test_x (test_a.A.test_x) ... \x1b[32mok\x1b[0m", "test_x (test_a.A.test_x) ... ok", "test_x (test_a.A.test_x)", pass},
+		"unittest_fail": {"\x1b[31mFAIL\x1b[0m\x1b[1;31m: test_x (test_a.A.test_x)\x1b[0m", "FAIL: test_x (test_a.A.test_x)", "test_x (test_a.A.test_x)", fail},
+		"gotestsum":     {"=== \x1b[31mFAIL\x1b[0m: . TestX (0.00s)", "=== FAIL: . TestX (0.00s)", ". TestX", fail},
+		"plain_log":     {"--- FAIL: TestX (0.00s)", "\x1b[31m--- FAIL: TestX\x1b[0m (0.00s)", "\x1b[1mTestX\x1b[0m", fail},
+		// 색상을 지운 뒤의 글자는 로그와 같아야 한다.
+		"other_text": {"\x1b[31m--- FAIL: TestY (0.00s)\x1b[0m", "--- FAIL: TestX (0.00s)", "TestX", none},
+		// 이름 길이는 코드를 뺀 뒤에 잰다.
+		"short_name": {"ok 3 - \x1b[1mab\x1b[0m", "ok 3 - \x1b[1mab\x1b[0m", "\x1b[1mab\x1b[0m", none},
+		// 색상이 아닌 제어열은 지우지 않는다.
+		"cursor": {"--- FAIL: \x1b[2KTestX (0.00s)", "--- FAIL: TestX (0.00s)", "TestX", none},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, line := range []string{c.line, c.log} {
+				result := Test{LogTail: "앞 줄\n" + c.log + "\n"}
+				supported, refuted := claim("supports"), claim("contradicts")
+				supported.Test = &TestRef{Name: c.id, LogLine: line}
+				refuted.Test = supported.Test
+
+				want := ConfirmedBySource
+				if c.outcome == fail {
+					want = ConfirmedByTest
+				}
+				result.Status = "failed"
+				expect(t, Judge(target, lines, result, supported), want, "")
+
+				result.Status = "passed"
+				if c.outcome == pass {
+					expect(t, Judge(target, lines, result, refuted), RefutedByTest, "")
+				} else {
+					expect(t, Judge(target, lines, result, refuted), Unverified, ReasonSourceRefutation)
+				}
 			}
 		})
 	}
