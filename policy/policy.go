@@ -100,7 +100,8 @@ type reviewDoc struct {
 const maxTimeoutSeconds = 900
 
 // Load는 dir의 severity.yaml과 review.yaml을 읽는다. 읽기 실패는 *fs.PathError를 감싸고,
-// 그 밖의 오류는 내용이 틀린 것이다. 모든 키가 필수이고 기본값은 없다.
+// 그 밖의 오류는 내용이 틀린 것이다. 내용 오류는 위치와 종류만 적고 값을 옮기지 않는다.
+// 모든 키가 필수이고 기본값은 없다.
 func Load(dir string) (Rules, error) {
 	var none Rules
 	var sev severityDoc
@@ -193,22 +194,23 @@ func severityRules(doc severityDoc) ([]severityRule, error) {
 			return fail("max와 min이 모두 없다")
 		}
 		var rule severityRule
-		for _, pattern := range in.Paths {
+		for j, pattern := range in.Paths {
 			segs, err := compileGlob(pattern)
 			if err != nil {
-				return fail(fmt.Sprintf("glob %q: %v", pattern, err))
+				return fail(fmt.Sprintf("paths[%d]: glob: %v", j, err))
 			}
 			rule.paths = append(rule.paths, segs)
 		}
 		for _, b := range []struct {
+			key string
 			in  *finding.Severity
 			out *finding.Severity
-		}{{in.Max, &rule.max}, {in.Min, &rule.min}} {
+		}{{"max", in.Max, &rule.max}, {"min", in.Min, &rule.min}} {
 			if b.in == nil {
 				continue
 			}
 			if b.in.Rank() == 0 {
-				return fail(fmt.Sprintf("모르는 심각도 %q", *b.in))
+				return fail(b.key + ": 모르는 심각도")
 			}
 			*b.out = *b.in
 		}

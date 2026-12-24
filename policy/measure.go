@@ -130,7 +130,8 @@ func measure(doc measureDoc) (Measure, error) {
 	for i, pattern := range in.FixTitles {
 		re, err := regexp.Compile(pattern)
 		if err != nil {
-			return Measure{}, fmt.Errorf("followup.fix_titles[%d]: %w", i, err)
+			// regexp의 오류는 패턴을 인용하므로 감싸지 않는다.
+			return Measure{}, fmt.Errorf("followup.fix_titles[%d]: 정규식 문법이 맞지 않는다", i)
 		}
 		m.Followup.FixTitles = append(m.Followup.FixTitles, re)
 	}

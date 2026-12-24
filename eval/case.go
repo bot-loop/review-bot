@@ -86,13 +86,14 @@ func Load(dir string) ([]Case, error) {
 		return nil, err
 	}
 	var out []Case
-	for _, e := range entries {
+	for i, e := range entries {
 		name := e.Name()
 		if name == "README.md" && !e.IsDir() {
 			continue
 		}
 		if !e.IsDir() || !nameRe.MatchString(name) {
-			return nil, fmt.Errorf("%q: 정답 폴더에는 README.md와 사례 폴더만 둔다", name)
+			// 이름은 PR 작성자가 쓴 값이라 옮기지 않는다.
+			return nil, fmt.Errorf("이름 순 %d번째 항목: 정답 폴더에는 README.md와 사례 폴더만 둔다. 사례 이름은 소문자·숫자·-로 64자까지다", i+1)
 		}
 		c, err := loadCase(filepath.Join(dir, name), name)
 		if err != nil {

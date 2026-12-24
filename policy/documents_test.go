@@ -90,6 +90,21 @@ func TestLoadDocumentsRejects(t *testing.T) {
 	}
 }
 
+// 문구 전체를 비교해 값이 나오지 않는지 본다.
+func TestLoadDocumentsValueErrorHidesInput(t *testing.T) {
+	const secret = `\eghp_FAKESECRETVALUE`
+	for _, c := range []struct{ name, old, new, want string }{
+		{"glob", `"**/docs/design/incident-*.md"`, `"` + secret + `["`, "documents.yaml: kinds[1]: paths[1]: glob: syntax error in pattern"},
+		{"kind", "kind: design", `kind: "` + secret + `"`, "documents.yaml: kinds[0]: kind는 design나 incident여야 한다"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := loadDocumentsText(t, strings.Replace(testDocuments, c.old, c.new, 1)); err == nil || err.Error() != c.want {
+				t.Errorf("err = %q, want %q", err, c.want)
+			}
+		})
+	}
+}
+
 func TestDocumentKind(t *testing.T) {
 	shipped, err := LoadDocuments("../rules")
 	if err != nil {
