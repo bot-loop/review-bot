@@ -371,6 +371,7 @@ reviewbot score followup --repository <owner/name> --pr <번호> --merge-sha <�
 - `--pulls`: 커밋 메시지를 비우고 squash하는 저장소는 `Reverts`가 PR 본문에만 남아 필요하다
 - `--before`: rebase 머지한 PR은 머지 직전 커밋을 준다. 기본값은 머지 커밋의 첫째 부모
 - 후보의 `lines`는 머지 커밋 기준이다. `covered_by`는 그 줄에 단 봇 지적 id이고 지적 입력이 없으면 `null`이다. 머지 커밋으로 자리를 옮길 수 없는 지적은 빠진다
+- `covered_unknown`은 리뷰한 커밋이 clone에 없어 그 줄에 달았는지 판정하지 못한 봇 지적 id다. 비어 있지 않은 후보는 `covered_by`가 `[]`여도 지적이 없던 자리로 보지 않는다. 지적 입력이 없으면 `null`이다
 - 판정 불가: `no_added_lines`(넣은 줄이 없음), `untracked`(파일 삭제, 줄 옮김, 바이너리·링크 전환으로 끝까지 따라가지 못한 줄이 있고 `true` 후보가 없음). 놓친 줄은 `lost`에 남는다
 - 종료 코드: 0 채점 끝, 1 입력 해석 불가·창이 안 끝남·머지 커밋이 `--ref`의 first-parent 이력에 없음·`--before`가 조상이 아님·git 실패, 2 사용법·파일 입출력(`measure.yaml` 없음 포함)
 - 한계: 다른 파일에서 고친 수정, 줄을 바꾸지 않은 회피 수정은 찾지 못한다
@@ -403,7 +404,7 @@ reviewbot report --week <주> --records records --labels labels --out docs/repor
 ```
 
 - `collect`: 네트워크를 쓰지 않고 받은 파일과 로컬 git만 읽는다. `--out`이 있으면 다른 저장소의 PR과 기존 지적을 남긴다. 7일·14일 창이 안 끝난 채점은 `null`이다
-- 다시 실행할 때 clone에 리뷰한 커밋이 없으면(PR head를 fetch하지 않은 새 clone) 기존 채점(`followup`의 `covered_by` 포함)을 그대로 둔다. 채점이 덜 끝난 기존 PR이 `pulls.json`에 없으면 종료 코드 1이고 기록을 바꾸지 않는다
+- 다시 실행할 때 clone에 리뷰한 커밋이 없으면(PR head를 fetch하지 않은 새 clone) 기존 채점(`followup`의 `covered_by` 포함)을 그대로 둔다. 기존 판정이 없는 지적은 `commit_missing`과 `covered_unknown`으로 남고, PR head를 fetch한 clone에서 다시 실행하면 채워진다. 채점이 덜 끝난 기존 PR이 `pulls.json`에 없으면 종료 코드 1이고 기록을 바꾸지 않는다
 - `report`: 반영과 확정된 놓침을 심각도별로 같은 표에 둔다. 라벨 파일이 없어도 만든다. 같은 입력이면 같은 바이트다
 - 종료 코드: 0 완료, 1 입력 해석 불가·끝나지 않은 주·채점 실패, 2 사용법·파일 입출력(`collect`의 입력 파일 없음, `report`의 기록 파일 없음 포함)
 
@@ -529,7 +530,7 @@ bash scripts/lint-workflows.sh
 - 못 함: 봇 지적이 든 실제 기록으로 `sample`·`labels` 실행
 - 확인: `report`·`collect`의 단위 테스트(지어낸 기록, 고정 git 저장소, 가짜 `gh`), 안전장치를 하나씩 빼면 해당 테스트가 실패함
 - 확인: 이 저장소의 병합 PR에 `fetch-week.sh`, `collect`, `report` 실행(봇 지적 0건)
-- 확인: 재수집·재실행(얕은 clone, 입력에서 빠진 PR, 중복 응답, 이미 있는 제안 문서)의 단위 테스트(고정 git 저장소, 가짜 `gh`)
+- 확인: 재수집·재실행(얕은 clone, 첫 채점의 커밋 없음, 입력에서 빠진 PR, 중복 응답, 이미 있는 제안 문서)의 단위 테스트(고정 git 저장소, 가짜 `gh`)
 - 못 함: 실제 저장소에서 제안 문서가 있는 주의 `open-proposal.sh` 실행
 - 못 함: 실제 1주 보고. 봇이 실제 PR을 리뷰한 주가 아직 없음(#4, #9). 실제 artifact의 내려받기와 `result.json` 읽기도 같은 이유로 확인하지 못함
 - 못 함: 커밋이 둘 이상인 PR을 rebase로 머지한 경우. `collect`는 마지막 커밋이 넣은 줄만 따라간다(`score followup --before`로 따로 확인)

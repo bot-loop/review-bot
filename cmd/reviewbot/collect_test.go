@@ -145,7 +145,7 @@ func TestCollectWritesRecord(t *testing.T) {
 		t.Errorf("사람 댓글 = %+v", h)
 	}
 	if fu := pr.Followup; fu == nil || len(fu.Candidates) != 1 || fu.Candidates[0].Kind != score.Fix ||
-		!slices.Equal(fu.Candidates[0].CoveredBy, []string{collectFindingID}) {
+		!slices.Equal(fu.Candidates[0].CoveredBy, []string{collectFindingID}) || len(fu.Candidates[0].CoveredUnknown) != 0 {
 		t.Errorf("followup = %+v", pr.Followup)
 	}
 	ready := time.Date(2026, 1, 6, 0, 0, 0, 0, time.UTC)
@@ -443,16 +443,35 @@ func TestCollectRescoresWhenCommitPresent(t *testing.T) {
 // 자리를 찾은 지적은 이번 값이 맞다. 찾지 못한 지적만 같은 후보의 앞선 값에서 가져온다.
 func TestKeepCoveredOnlyUnlocated(t *testing.T) {
 	t.Parallel()
-	old := &score.Followup{Candidates: []score.Candidate{{ID: "miss-1", CoveredBy: []string{"aa", "bb"}}}}
+	old := weekly.PR{
+		Findings: []weekly.Finding{{ID: "aa"}, {ID: "bb"}, {ID: "cc"}, {ID: "ee"}},
+		Followup: &score.Followup{Candidates: []score.Candidate{
+			{ID: "miss-1", CoveredBy: []string{"aa", "bb"}, CoveredUnknown: []string{"ee"}},
+			{ID: "miss-3", CoveredBy: []string{"bb"}},
+		}},
+	}
+	missing := []string{"bb", "cc", "ee", "ff"}
 	cur := &score.Followup{Candidates: []score.Candidate{
-		{ID: "miss-1", CoveredBy: []string{"dd"}}, {ID: "miss-2", CoveredBy: []string{}},
+		{ID: "miss-1", CoveredBy: []string{"dd"}, CoveredUnknown: missing},
+		{ID: "miss-2", CoveredBy: []string{}, CoveredUnknown: missing},
+		{ID: "miss-3", CoveredBy: []string{}, CoveredUnknown: missing},
 	}}
-	keepCovered(old, cur, map[string]bool{"aa": false, "bb": true, "cc": true})
+	keepCovered(old, cur)
 	if got := cur.Candidates[0].CoveredBy; !slices.Equal(got, []string{"bb", "dd"}) {
 		t.Errorf("같은 후보 = %v", got)
 	}
 	if got := cur.Candidates[1].CoveredBy; len(got) != 0 {
 		t.Errorf("새 후보 = %v", got)
+	}
+	// cc는 앞선 실행에서 덮지 않았다고 판정했다. ee는 그때도 판정하지 못했고 ff는 그 뒤에 생긴 지적이다.
+	for i, want := range [][]string{
+		{"ee", "ff"},
+		missing,
+		{"cc", "ee", "ff"}, // covered_unknown이 없던 기록
+	} {
+		if got := cur.Candidates[i].CoveredUnknown; !slices.Equal(got, want) {
+			t.Errorf("%s 판정 불가 = %v, want %v", cur.Candidates[i].ID, got, want)
+		}
 	}
 }
 
@@ -467,6 +486,32 @@ func TestCollectRecordsMissingReviewCommit(t *testing.T) {
 			t.Errorf("채점 = %+v", d)
 		}
 	}
+}
+
+// 첫 채점의 clone에 리뷰한 커밋이 없으면 지적이 후보 줄을 덮었는지 판정 불가로 남기고, 커밋이 있는 clone에서 채운다.
+func TestCollectMarksUnknownCoverageOnFirstShallowRun(t *testing.T) {
+	t.Parallel()
+	c := newCollectCase(t)
+	full := c.repo.Dir
+	check := func(step string, covered, unknown []string) {
+		t.Helper()
+		fu := c.record(collectNow).PRs[0].Followup
+		if fu == nil || len(fu.Candidates) != 1 || !slices.Equal(fu.Candidates[0].CoveredBy, covered) ||
+			!slices.Equal(fu.Candidates[0].CoveredUnknown, unknown) {
+			t.Fatalf("%s: followup = %+v", step, fu)
+		}
+	}
+	id, later := collectFindingID, "00000000000000bb"
+	c.shallow()
+	shallow := c.repo.Dir
+	check("첫 채점", nil, []string{id})
+	check("커밋 없이 다시", nil, []string{id})
+	c.repo.Dir = full
+	check("커밋 있는 clone", []string{id}, nil)
+	// 앞선 실행 뒤에 생긴 지적은 앞선 판정이 없다.
+	c.artifact("1767700001-2", c.result(later))
+	c.repo.Dir = shallow
+	check("새 지적", []string{id}, []string{later})
 }
 
 // pulls.json에 없는 PR은 다시 채점할 수 없다. 채점이 덜 끝났으면 실패하고 기록을 그대로 둔다.

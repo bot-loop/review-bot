@@ -470,16 +470,18 @@ func TestFollowupCoveredBy(t *testing.T) {
 		item("on-line", Bot, merge, "f", 4, 5),
 		item("other-line", Bot, merge, "f", 9, 9),
 		item("other-file", Bot, merge, "g", 1, 1),
-		item("lost-commit", Bot, strings.Repeat("0", 40), "f", 5, 5),
+		item("lost-b", Bot, strings.Repeat("0", 40), "f", 5, 5),
+		item("lost-a", Bot, strings.Repeat("0", 40), "f", 5, 5),
 	}
 	for name, c := range map[string]struct {
 		items []Item
 		want  string
 	}{
-		"입력 없음": {nil, `"covered_by":null`},
-		"지적 0건": {[]Item{}, `"covered_by":[]`},
-		"겹침 없음": {items[1:], `"covered_by":[]`},
-		"겹침":    {items, `"covered_by":["on-line"]`},
+		"입력 없음": {nil, `"covered_by":null,"covered_unknown":null`},
+		"지적 0건": {[]Item{}, `"covered_by":[],"covered_unknown":[]`},
+		"겹침 없음": {items[1:3], `"covered_by":[],"covered_unknown":[]`},
+		"겹침":    {items[:3], `"covered_by":["on-line"],"covered_unknown":[]`},
+		"커밋 없음": {items, `"covered_by":["on-line"],"covered_unknown":["lost-a","lost-b"]`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := followMain(t, r, merge, c.items)

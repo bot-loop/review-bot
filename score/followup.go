@@ -66,7 +66,9 @@ type Candidate struct {
 	PRNumber    int       `json:"pr_number"`  // 후속 변경의 PR. 모르면 0
 	Lines       []Lines   `json:"lines"`      // 바뀐 PR 줄. revert면 비어도 됨
 	CoveredBy   []string  `json:"covered_by"` // 이 줄에 단 봇 지적 id. 지적 입력이 없으면 null
-	Kind        Kind      `json:"kind"`
+	// CoveredUnknown은 리뷰한 커밋이 저장소에 없어 이 줄에 달았는지 판정하지 못한 봇 지적 id다. 지적 입력이 없으면 null
+	CoveredUnknown []string `json:"covered_unknown"`
+	Kind           Kind     `json:"kind"`
 }
 
 // Lost는 끝까지 따라가지 못한 줄이다.
@@ -106,7 +108,7 @@ type FollowupInput struct {
 	Pulls     []Pull
 	FixTitles []*regexp.Regexp
 	FixLabels []string
-	Items     []Item // 봇 지적. nil이면 CoveredBy도 nil
+	Items     []Item // 봇 지적. nil이면 CoveredBy와 CoveredUnknown도 nil
 }
 
 // Pulls는 `gh api --paginate --slurp` 출력(페이지 배열)을 읽는다.
@@ -191,7 +193,7 @@ func FollowUps(ctx context.Context, t Target, in FollowupInput, now time.Time, w
 	if err != nil {
 		return none, err
 	}
-	covered, err := r.findingsAt(in.Items, merge)
+	covered, unknown, err := r.findingsAt(in.Items, merge)
 	if err != nil {
 		return none, err
 	}
@@ -270,7 +272,7 @@ func FollowUps(ctx context.Context, t Target, in FollowupInput, now time.Time, w
 			Lines: ranges(hit), Kind: kind,
 		}
 		if in.Items != nil {
-			c.CoveredBy = overlapping(covered, c.Lines)
+			c.CoveredBy, c.CoveredUnknown = overlapping(covered, c.Lines), slices.Clone(unknown)
 		}
 		out.Candidates = append(out.Candidates, c)
 		if kind != SameLines {
@@ -587,18 +589,23 @@ func fixSignal(in FollowupInput, title string, labels []string) bool {
 }
 
 // findingsAt은 지적 자리를 머지 커밋의 줄로 옮긴다. 옮길 수 없거나 남은 줄이 없는 지적은 뺀다.
-func (r repo) findingsAt(items []Item, merge string) (map[string]span, error) {
-	out := map[string]span{}
+// 리뷰한 커밋이 저장소에 없는 지적은 자리를 알 수 없으므로 unknown에 id 순서로 담는다.
+func (r repo) findingsAt(items []Item, merge string) (at map[string]span, unknown []string, err error) {
+	at, unknown = map[string]span{}, []string{}
 	for _, it := range items {
-		_, at, reason, err := r.sinceReview(it, merge)
+		_, s, reason, err := r.sinceReview(it, merge)
 		if err != nil {
-			return nil, fmt.Errorf("%s의 자리 찾기 실패: %w", it.ID, err)
+			return nil, nil, fmt.Errorf("%s의 자리 찾기 실패: %w", it.ID, err)
 		}
-		if reason == "" && at.start > 0 {
-			out[it.ID] = at
+		switch {
+		case reason == ReasonCommitMissing:
+			unknown = append(unknown, it.ID)
+		case reason == "" && s.start > 0:
+			at[it.ID] = s
 		}
 	}
-	return out, nil
+	slices.Sort(unknown)
+	return at, unknown, nil
 }
 
 // overlapping은 lines와 한 줄 이상 겹치는 지적 id를 id 순서로 준다.
