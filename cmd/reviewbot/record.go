@@ -26,7 +26,6 @@ const maxRunBytes = 1 << 20
 // runRecord는 실행 기록 한 줄을 남긴다. 검사에 실패하면 아무것도 쓰지 않고 실패로 끝낸다.
 func runRecord(args []string, stderr io.Writer) int {
 	fl := flag.NewFlagSet("record", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	var r runrecord.Run
 	fl.StringVar(&r.BotVersion, "bot-version", "", "봇 배포판")
 	fl.StringVar(&r.Trigger, "trigger", "", "호출 방식")
@@ -41,7 +40,8 @@ func runRecord(args []string, stderr io.Writer) int {
 	internal := fl.String("internal-providers", "", "사내 모델 제공자(쉼표로 구분)")
 	runsDir := fl.String("model-runs", "", "run 파일 폴더")
 	outPath := fl.String("out", "out/spans.jsonl", "span JSON Lines 파일")
-	if err := fl.Parse(args); err != nil {
+	stderr, ok := parseArgs(fl, args, stderr)
+	if !ok {
 		say(stderr, usage)
 		return exitUsage
 	}
@@ -75,7 +75,7 @@ func runRecord(args []string, stderr io.Writer) int {
 		return exitInput
 	}
 	if err := runrecord.Append(*outPath, line); err != nil {
-		say(stderr, err)
+		say(stderr, writeFailure(*outPath, err))
 		return exitUsage
 	}
 	return exitOK

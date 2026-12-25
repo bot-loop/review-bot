@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -78,11 +77,11 @@ func run(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 
 func runValidate(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	diffPath := fs.String("diff", "", "unified git diff 파일")
 	findingsPath := fs.String("findings", "", "지적 JSON 파일")
 	outPath := fs.String("out", "", "결과 JSON 파일(없으면 stdout)")
-	if err := fs.Parse(args); err != nil {
+	stderr, ok := parseArgs(fs, args, stderr)
+	if !ok {
 		say(stderr, usage)
 		return exitUsage
 	}
@@ -136,9 +135,6 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 	return exitOK
 }
 
-// say는 stderr에 한 줄 쓴다. stderr 쓰기 실패는 보고할 곳이 없어 버린다.
-func say(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
-
 // readLimited는 파일을 limit 바이트까지만 읽는다. 열기·읽기 실패는 종료 코드 2, 넘치면 1이다.
 func readLimited(path string, limit int64) ([]byte, int, error) {
 	f, err := os.Open(path)
@@ -151,13 +147,18 @@ func readLimited(path string, limit int64) ([]byte, int, error) {
 		return nil, exitUsage, err
 	}
 	if int64(len(data)) > limit {
-		return nil, exitInput, fmt.Errorf("%s: 입력이 크기 한도(%d바이트)를 넘었다", filepath.Base(path), limit)
+		return nil, exitInput, &sizeError{path: path, limit: limit}
 	}
 	return data, exitOK, nil
 }
 
 // writeFileAtomic은 같은 폴더의 임시 파일에 쓰고 rename한다. 반쯤 쓴 파일이 남지 않는다.
 func writeFileAtomic(path string, data []byte) (err error) {
+	defer func() {
+		if err != nil {
+			err = writeFailure(path, err)
+		}
+	}()
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".reviewbot-*")
 	if err != nil {
 		return err

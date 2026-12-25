@@ -118,7 +118,7 @@ func TestProposeNeedsRejectedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, stderr := d.run(ready())
-	checkFailure(t, code, exitUsage, "", stderr, "rejected.yaml")
+	checkFailure(t, code, exitUsage, "", stderr, "--rejected: ")
 	assertNoFile(t, d.out)
 }
 
@@ -149,7 +149,7 @@ func TestProposeFailures(t *testing.T) {
 		}, exitInput, "2026-W50.yaml"},
 		"거절 형식": {func(t *testing.T, d proposeDirs) {
 			writeTestFile(t, d.rejected, "version: 1\n")
-		}, exitInput, "rejected.yaml"},
+		}, exitInput, "--rejected: "},
 		"평가 형식":     {evalFile("{"), exitInput, "2026-12-10.json"},
 		"평가 모르는 필드": {evalFile(strings.Replace(good, `"runs":1`, `"extra":1`, 1)), exitInput, "모르는 필드"},
 		"평가 뒤 내용":   {evalFile(good + "{}"), exitInput, "뒤에 내용"},

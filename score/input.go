@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/bot-loop/review-bot/finding"
+	"github.com/bot-loop/review-bot/internal/jsonfault"
 )
 
 // Author는 지적을 쓴 주체다.
@@ -33,8 +34,9 @@ type Item struct {
 // BotItems는 `reviewbot validate` 결과의 accepted를 읽는다.
 func BotItems(r io.Reader, reviewSHA string) ([]Item, error) {
 	var res finding.Result
-	if err := json.NewDecoder(r).Decode(&res); err != nil {
-		return nil, fmt.Errorf("지적 결과 해석 실패: %w", err)
+	dec := json.NewDecoder(r)
+	if err := dec.Decode(&res); err != nil {
+		return nil, fmt.Errorf("지적 결과 해석 실패: %w", jsonfault.Describe(dec, err))
 	}
 	if res.Version != finding.ResultVersion || res.Accepted == nil {
 		return nil, fmt.Errorf("지적 결과 해석 실패: version %d의 accepted 배열이 필요하다", finding.ResultVersion)
@@ -78,7 +80,7 @@ func HumanItems(r io.Reader) ([]Item, error) {
 			return out, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("리뷰 댓글 해석 실패: %w", err)
+			return nil, fmt.Errorf("리뷰 댓글 해석 실패: %w", jsonfault.Describe(dec, err))
 		}
 		for _, c := range page {
 			if c.ID == 0 || c.Path == "" || c.User == nil {

@@ -59,13 +59,13 @@ type analyzeArgs struct {
 // stageFailure는 모델 단계가 성공하지 못한 까닭이다. message는 stderr에 쓰는 글이라
 // 모델·PR·제공자가 쓴 글을 넣지 않는다.
 type stageFailure struct {
-	status, reason, message string
+	status, reason string
+	message        any // 고정 문구나 오류. 오류의 경로는 say가 뺀다
 }
 
 // runAnalyze는 모델을 한 번 불러 지적 파일을 만든다. 종료 코드가 2가 아니면 run 파일을 남긴다.
 func runAnalyze(args []string, newClient clientFunc, stderr io.Writer) int {
 	fl := flag.NewFlagSet("analyze", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	var a analyzeArgs
 	fl.StringVar(&a.contextDir, "context", "", "context 명령의 출력 폴더")
 	fl.StringVar(&a.provider, "provider", "", "모델 제공자")
@@ -74,7 +74,8 @@ func runAnalyze(args []string, newClient clientFunc, stderr io.Writer) int {
 	fl.StringVar(&a.promptPath, "prompt", "", "프롬프트 파일")
 	out := fl.String("out", "", "지적 JSON 파일")
 	runOut := fl.String("run-out", "", "run 파일")
-	if err := fl.Parse(args); err != nil {
+	stderr, ok := parseArgs(fl, args, stderr)
+	if !ok {
 		say(stderr, usage)
 		return exitUsage
 	}
@@ -112,7 +113,7 @@ func runAnalyze(args []string, newClient clientFunc, stderr io.Writer) int {
 		return exitUsage
 	}
 	if failure != nil {
-		say(stderr, "analyze 실패("+failure.reason+"): "+failure.message)
+		say(stderr, "analyze 실패("+failure.reason+"):", failure.message)
 		return exitInput
 	}
 	return exitOK
@@ -120,11 +121,11 @@ func runAnalyze(args []string, newClient clientFunc, stderr io.Writer) int {
 
 // find는 입력을 읽고 모델을 부른다. err는 종료 코드 2로 끝낼 파일 입출력 오류다.
 func find(a analyzeArgs, newClient clientFunc, run *model.Run) ([]byte, *stageFailure, error) {
-	stop := func(status, reason, message string) ([]byte, *stageFailure, error) {
+	stop := func(status, reason string, message any) ([]byte, *stageFailure, error) {
 		return nil, &stageFailure{status: status, reason: reason, message: message}, nil
 	}
 	// badInput은 읽었지만 해석할 수 없는 입력이다.
-	badInput := func(message string) ([]byte, *stageFailure, error) {
+	badInput := func(message any) ([]byte, *stageFailure, error) {
 		return stop(statusFailure, runBadInput, message)
 	}
 
@@ -133,7 +134,7 @@ func find(a analyzeArgs, newClient clientFunc, run *model.Run) ([]byte, *stageFa
 		if code == exitUsage {
 			return nil, nil, err
 		}
-		return badInput(err.Error())
+		return badInput(err)
 	}
 	run.PromptVersion = model.PromptVersion(prompt)
 	rules, err := policy.Load(a.rulesDir)
@@ -142,7 +143,7 @@ func find(a analyzeArgs, newClient clientFunc, run *model.Run) ([]byte, *stageFa
 		if errors.As(err, &pathErr) {
 			return nil, nil, err
 		}
-		return badInput(err.Error())
+		return badInput(err)
 	}
 	run.RuleVersion = rules.Version()
 	limits := rules.Finder()
@@ -157,7 +158,7 @@ func find(a analyzeArgs, newClient clientFunc, run *model.Run) ([]byte, *stageFa
 			if code == exitUsage {
 				return nil, nil, err
 			}
-			return badInput(err.Error())
+			return badInput(err)
 		}
 		files[name] = data
 	}
@@ -216,7 +217,7 @@ func inputLimit(req model.Request, limits policy.Finder) *stageFailure {
 // callModel은 모델을 한 번 부르고 run에 토큰, 비용, 응답 모델을 채운다.
 // 시간 초과, 호출 오류, 잘림, maxBytes 초과는 stageFailure로 돌려준다.
 func callModel(ctx context.Context, client model.Client, req model.Request, maxBytes int, run *model.Run) (string, *stageFailure) {
-	stop := func(status, reason, message string) (string, *stageFailure) {
+	stop := func(status, reason string, message any) (string, *stageFailure) {
 		return "", &stageFailure{status: status, reason: reason, message: message}
 	}
 	run.Calls = 1

@@ -125,8 +125,8 @@ func TestSpanRejects(t *testing.T) {
 		{"리뷰 커밋 없음", func(r *Run) { r.ReviewSHA = "" }, record.ReviewSHA},
 		{"프롬프트 버전 없음", func(r *Run) { r.PromptVersion = "" }, record.PromptVersion},
 		{"규칙 버전 없음", func(r *Run) { r.RuleVersion = "" }, record.RuleVersion},
-		{"고객 데이터를 외부 모델로", func(r *Run) { r.DataScope = "customer" }, "anthropic"},
-		{"목록에 없는 제공자", func(r *Run) { r.DataScope, r.InternalProviders = "customer", []string{"local"} }, "anthropic"},
+		{"고객 데이터를 외부 모델로", func(r *Run) { r.DataScope = "customer" }, "고객 데이터를 외부 모델 제공자로"},
+		{"목록에 없는 제공자", func(r *Run) { r.DataScope, r.InternalProviders = "customer", []string{"local"} }, "고객 데이터를 외부 모델 제공자로"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

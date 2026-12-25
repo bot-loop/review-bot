@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/bot-loop/review-bot/internal/jsonfault"
 )
 
 // Severity는 지적 심각도다.
@@ -121,7 +123,7 @@ func DecodeFile(r io.Reader) (File, error) {
 	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&f); err != nil {
-		return File{}, fmt.Errorf("지적 파일 해석 실패: %w", err)
+		return File{}, fmt.Errorf("지적 파일 해석 실패: %w", jsonfault.Describe(dec, err))
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return File{}, errors.New("지적 파일 해석 실패: 최상위 값 뒤에 내용이 더 있다")

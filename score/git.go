@@ -33,25 +33,27 @@ func env() []string {
 	return append(out, "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1")
 }
 
+// git의 stderr에는 ref와 경로가 섞이므로 오류에 옮기지 않는다.
 func (r repo) git(args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(r.ctx, "git", append([]string{"-C", r.dir, "--literal-pathspecs"}, args...)...)
 	cmd.Env = env()
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	var out bytes.Buffer
+	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git %s 실패: %w: %s", args[0], err, strings.TrimSpace(errb.String()))
+		return nil, fmt.Errorf("git %s 실패: %w", args[0], err)
 	}
 	return out.Bytes(), nil
 }
 
 // commit은 sha를 전체 커밋 id로 바꾼다. 16진수가 아니면 git에 넘기지 않는다.
-func (r repo) commit(sha string) (string, error) {
+// name은 오류에 값 대신 적을 인자 이름이다.
+func (r repo) commit(name, sha string) (string, error) {
 	if !shaRe.MatchString(sha) {
-		return "", fmt.Errorf("커밋 id가 아니다: %q", sha)
+		return "", fmt.Errorf("%s: 커밋 id가 아니다", name)
 	}
 	out, err := r.git("rev-parse", "--verify", "--quiet", sha+"^{commit}")
 	if err != nil {
-		return "", fmt.Errorf("커밋 %s가 저장소에 없다: %w", sha, err)
+		return "", fmt.Errorf("%s: 커밋이 저장소에 없다: %w", name, err)
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -63,7 +65,7 @@ func (r repo) commitTime(sha string) (time.Time, error) {
 	}
 	sec, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("커밋 시각 해석 실패: %w", err)
+		return time.Time{}, errors.New("커밋 시각 해석 실패")
 	}
 	return time.Unix(sec, 0).UTC(), nil
 }
@@ -71,15 +73,15 @@ func (r repo) commitTime(sha string) (time.Time, error) {
 // lastOnBranch는 ref의 first-parent 이력에서 커밋 시각이 until 이하인 마지막 커밋이다.
 func (r repo) lastOnBranch(ref string, until time.Time) (string, error) {
 	if strings.HasPrefix(ref, "-") {
-		return "", fmt.Errorf("ref가 아니다: %q", ref)
+		return "", errors.New("ref가 아니다: -로 시작한다")
 	}
 	out, err := r.git("rev-list", "-1", "--first-parent", "--until=@"+strconv.FormatInt(until.Unix(), 10), ref, "--")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("ref의 이력을 읽을 수 없다: %w", err)
 	}
 	sha := strings.TrimSpace(string(out))
 	if sha == "" {
-		return "", fmt.Errorf("%s에 %s 이전 커밋이 없다", ref, until.Format(time.RFC3339))
+		return "", fmt.Errorf("ref에 %s 이전 커밋이 없다", until.Format(time.RFC3339))
 	}
 	return sha, nil
 }

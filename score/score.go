@@ -68,15 +68,15 @@ type Target struct {
 // Applied는 지적마다 리뷰한 커밋과 머지 커밋 사이에 줄 범위가 바뀌었는지 채점한다.
 func Applied(ctx context.Context, t Target, items []Item) (Report, error) {
 	r := repo{ctx: ctx, dir: t.Dir}
-	merge, err := r.commit(t.MergeSHA)
+	merge, err := r.commit("merge-sha", t.MergeSHA)
 	if err != nil {
 		return Report{}, err
 	}
 	rep := newReport(AppliedBeforeMerge, t, merge)
-	for _, it := range items {
+	for i, it := range items {
 		changed, _, reason, err := r.sinceReview(it, merge)
 		if err != nil {
-			return Report{}, fmt.Errorf("%s 채점 실패: %w", it.ID, err)
+			return Report{}, fmt.Errorf("채점 대상 %d번째 채점 실패: %w", i+1, err)
 		}
 		rep.add(it, changed, reason)
 	}
@@ -87,7 +87,7 @@ func Applied(ctx context.Context, t Target, items []Item) (Report, error) {
 // ref는 머지한 브랜치이고, now가 창 끝보다 이르면 오류다.
 func Outdated(ctx context.Context, t Target, ref string, now time.Time, items []Item) (Report, error) {
 	r := repo{ctx: ctx, dir: t.Dir}
-	merge, err := r.commit(t.MergeSHA)
+	merge, err := r.commit("merge-sha", t.MergeSHA)
 	if err != nil {
 		return Report{}, err
 	}
@@ -108,14 +108,14 @@ func Outdated(ctx context.Context, t Target, ref string, now time.Time, items []
 		return Report{}, err
 	}
 	if !ok {
-		return Report{}, fmt.Errorf("%s에 머지 커밋 %s가 없다", ref, merge)
+		return Report{}, errors.New("ref에 머지 커밋이 없다")
 	}
 	rep := newReport(Outdated7d, t, merge)
 	rep.ObservedSHA = observed
-	for _, it := range items {
+	for i, it := range items {
 		_, at, reason, err := r.sinceReview(it, merge)
 		if err != nil {
-			return Report{}, fmt.Errorf("%s 채점 실패: %w", it.ID, err)
+			return Report{}, fmt.Errorf("채점 대상 %d번째 채점 실패: %w", i+1, err)
 		}
 		if reason == "" && at.start == 0 {
 			reason = ReasonRemoved
@@ -123,7 +123,7 @@ func Outdated(ctx context.Context, t Target, ref string, now time.Time, items []
 		var changed bool
 		if reason == "" {
 			if changed, _, reason, err = r.track(merge, observed, at); err != nil {
-				return Report{}, fmt.Errorf("%s 채점 실패: %w", it.ID, err)
+				return Report{}, fmt.Errorf("채점 대상 %d번째 채점 실패: %w", i+1, err)
 			}
 		}
 		rep.add(it, changed, reason)
@@ -136,7 +136,7 @@ func (r repo) sinceReview(it Item, merge string) (bool, span, Reason, error) {
 	if it.Skip != "" {
 		return false, span{}, it.Skip, nil
 	}
-	review, err := r.commit(it.ReviewSHA)
+	review, err := r.commit("review-sha", it.ReviewSHA)
 	if err != nil {
 		// 취소는 "커밋 없음"이 아니다.
 		if ctxErr := r.ctx.Err(); ctxErr != nil {

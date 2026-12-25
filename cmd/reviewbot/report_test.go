@@ -73,7 +73,7 @@ func TestReportFailures(t *testing.T) {
 			writeTestFile(t, filepath.Join(l, "2026-W50.yaml"), "version: 2\n")
 			return l, r
 		}, exitInput, "2026-W50.yaml"},
-		"라벨 폴더 없음": {func(l, r string) (string, string) { return filepath.Join(l, "none"), r }, exitUsage, "none"},
+		"라벨 폴더 없음": {func(l, r string) (string, string) { return filepath.Join(l, "none"), r }, exitUsage, "--labels: "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			labels, records, out := reportDirs(t)

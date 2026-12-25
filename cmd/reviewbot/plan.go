@@ -143,7 +143,6 @@ type apiReview struct {
 // runPlan은 게시할지, 무엇을 게시할지 정한다. 네트워크를 쓰지 않는다.
 func runPlan(args []string, stderr io.Writer) int {
 	fl := flag.NewFlagSet("plan", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	var a planArgs
 	fl.StringVar(&a.prDir, "pr-dir", "", "fetch-pr.sh 출력 폴더")
 	fl.IntVar(&a.pr, "pr", 0, "PR 번호")
@@ -154,7 +153,8 @@ func runPlan(args []string, stderr io.Writer) int {
 	fl.StringVar(&a.digest, "analysis-digest", "", "analyze job이 알려 준 artifact SHA-256")
 	rulesDir := fl.String("rules", "", "규칙 파일 폴더")
 	out := fl.String("out", "", "출력 폴더")
-	if err := fl.Parse(args); err != nil {
+	stderr, ok := parseArgs(fl, args, stderr)
+	if !ok {
 		say(stderr, usage)
 		return exitUsage
 	}

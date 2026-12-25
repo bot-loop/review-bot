@@ -74,7 +74,7 @@ func ParseDiff(r io.Reader) (Diff, error) {
 			i = next
 		default:
 			if err := parseHeaderLine(cur, line); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("diff 형식 오류: %d번째 줄 %w", i+1, err)
 			}
 			i++
 		}
@@ -99,6 +99,7 @@ func pathFromGitLine(line string) string {
 	return ""
 }
 
+// parseHeaderLine의 오류에는 줄의 글을 적지 않는다. 위치는 ParseDiff가 붙인다.
 func parseHeaderLine(cur *fileState, line string) error {
 	switch {
 	case strings.HasPrefix(line, "deleted file mode "):
@@ -120,10 +121,10 @@ func parseHeaderLine(cur *fileState, line string) error {
 		case strings.HasPrefix(target, "b/"):
 			cur.path = target[2:]
 		default:
-			return fmt.Errorf("diff 형식 오류: 지원하지 않는 +++ 경로 %q", truncate(target, 80))
+			return errors.New("+++ 경로를 지원하지 않는다")
 		}
 	case line != "" && strings.IndexByte("+- ", line[0]) >= 0:
-		return errors.New("diff 형식 오류: hunk 본문이 헤더 길이보다 길다")
+		return errors.New("hunk 본문이 헤더 길이보다 길다")
 	}
 	return nil
 }

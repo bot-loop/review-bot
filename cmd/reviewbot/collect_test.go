@@ -315,7 +315,7 @@ func TestCollectKeepsRecordOnFailure(t *testing.T) {
 	}
 	writeTestFile(t, c.out, "{")
 	code, stderr := c.run(collectNow)
-	checkFailure(t, code, exitInput, "", stderr, "2026-W02.json")
+	checkFailure(t, code, exitInput, "", stderr, "--out: ")
 	if readSource(t, c.out) != "{" {
 		t.Error("읽지 못한 기존 기록을 덮어썼다")
 	}

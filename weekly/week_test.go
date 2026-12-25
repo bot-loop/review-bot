@@ -47,3 +47,15 @@ func TestParseWeekRejects(t *testing.T) {
 		}
 	}
 }
+
+// 주 이름은 라벨 파일 이름이나 명령줄에서 온다. 오류에 옮기지 않는다.
+func TestParseWeekErrorOmitsInput(t *testing.T) {
+	for in, want := range map[string]string{
+		"sk-fake-1\x1b[31m\n": "주는 2026-W52 꼴이어야 한다",
+		"2027-W53":            "그 해에 없는 주다",
+	} {
+		if _, err := ParseWeek(in); err == nil || err.Error() != want {
+			t.Errorf("err = %q, want %q", err, want)
+		}
+	}
+}

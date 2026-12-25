@@ -108,14 +108,14 @@ func TestLabelsMissingDirectory(t *testing.T) {
 	labels, records := labelDirs(t)
 	missing := filepath.Join(t.TempDir(), "none")
 	code, stdout, stderr := runCLI("labels", "--labels", missing, "--records", records)
-	checkFailure(t, code, exitUsage, stdout, stderr, "none")
+	checkFailure(t, code, exitUsage, stdout, stderr, "--labels: ")
 
 	// 라벨 파일이 없어도 기록 폴더가 없으면 통과하지 않는다.
 	if err := os.Remove(filepath.Join(labels, "2026-W50.yaml")); err != nil {
 		t.Fatal(err)
 	}
 	code, stdout, stderr = runCLI("labels", "--labels", labels, "--records", missing)
-	checkFailure(t, code, exitUsage, stdout, stderr, "none")
+	checkFailure(t, code, exitUsage, stdout, stderr, "--records: ")
 
 	if code, _, _ := runCLI("labels", "--labels", labels); code != exitUsage {
 		t.Errorf("--records 없음: code = %d", code)
