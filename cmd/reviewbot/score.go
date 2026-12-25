@@ -35,7 +35,6 @@ func runScore(args []string, stdout, stderr io.Writer) int {
 	}
 	mode := args[0]
 	fs := flag.NewFlagSet("score "+mode, flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	var t score.Target
 	fs.StringVar(&t.Dir, "repo", ".", "git 저장소 경로")
 	fs.StringVar(&t.Repository, "repository", "", "owner/name")
@@ -49,7 +48,8 @@ func runScore(args []string, stdout, stderr io.Writer) int {
 	if mode == "outdated" {
 		fs.StringVar(&ref, "ref", "", "머지한 브랜치")
 	}
-	if err := fs.Parse(args[1:]); err != nil {
+	stderr, ok := parseArgs(fs, args[1:], stderr)
+	if !ok {
 		say(stderr, usage)
 		return exitUsage
 	}

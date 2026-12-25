@@ -86,7 +86,6 @@ type docResult struct {
 // 의견의 수와 문서별 호출 실패는 종료 코드를 바꾸지 않는다. 종료 코드가 2가 아니면 run 파일을 남긴다.
 func runDoccheck(args []string, newClient clientFunc, stderr io.Writer) int {
 	fl := flag.NewFlagSet("doccheck", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	var a doccheckArgs
 	fl.StringVar(&a.contextDir, "context", "", "context 명령의 출력 폴더")
 	fl.StringVar(&a.repoDir, "repo-dir", "", "호출 저장소 clone")
@@ -100,7 +99,8 @@ func runDoccheck(args []string, newClient clientFunc, stderr io.Writer) int {
 	fl.StringVar(&a.promptPath, "prompt", "", "프롬프트 파일")
 	out := fl.String("out", "", "만들 결과 폴더")
 	runOut := fl.String("run-out", "", "run 파일")
-	if err := fl.Parse(args); err != nil {
+	stderr, ok := parseArgs(fl, args, stderr)
+	if !ok {
 		say(stderr, usage)
 		return exitUsage
 	}
@@ -112,7 +112,7 @@ func runDoccheck(args []string, newClient clientFunc, stderr io.Writer) int {
 	// 모델을 부른 뒤에 쓰지 못하는 일이 없게 먼저 본다.
 	outDir := filepath.Clean(*out)
 	if _, err := os.Lstat(outDir); err == nil {
-		say(stderr, filepath.Base(outDir)+": 출력 폴더가 이미 있다")
+		say(stderr, "--out: 출력 폴더가 이미 있다")
 		return exitUsage
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		say(stderr, err)
@@ -147,7 +147,7 @@ func runDoccheck(args []string, newClient clientFunc, stderr io.Writer) int {
 		return exitUsage
 	}
 	if failure != nil {
-		say(stderr, "doccheck 실패("+failure.reason+"): "+failure.message)
+		say(stderr, "doccheck 실패("+failure.reason+"):", failure.message)
 		return exitInput
 	}
 	return exitOK
@@ -164,7 +164,7 @@ type pendingDoc struct {
 // checkDocuments는 입력을 읽고 문서마다 모델을 한 번 부른다. failure는 설정·입력 오류라 다시 돌려도 같은 실패다.
 // err는 종료 코드 2로 끝낼 파일 입출력 오류다.
 func checkDocuments(a doccheckArgs, newClient clientFunc, run *model.Run) (*doccheckFile, *stageFailure, error) {
-	stop := func(reason, message string) (*doccheckFile, *stageFailure, error) {
+	stop := func(reason string, message any) (*doccheckFile, *stageFailure, error) {
 		return nil, &stageFailure{status: statusFailure, reason: reason, message: message}, nil
 	}
 	// badRead는 읽기 실패를 파일 입출력 오류와 해석 불가로 나눈다.
@@ -172,7 +172,7 @@ func checkDocuments(a doccheckArgs, newClient clientFunc, run *model.Run) (*docc
 		if code == exitUsage {
 			return nil, nil, err
 		}
-		return stop(runBadInput, err.Error())
+		return stop(runBadInput, err)
 	}
 
 	prompt, code, err := readLimited(a.promptPath, maxPromptBytes)
@@ -186,7 +186,7 @@ func checkDocuments(a doccheckArgs, newClient clientFunc, run *model.Run) (*docc
 		if errors.As(err, &pathErr) {
 			return nil, nil, err
 		}
-		return stop(runBadInput, err.Error())
+		return stop(runBadInput, err)
 	}
 	var files [][]byte
 	for i, path := range a.guidelines {
@@ -195,13 +195,13 @@ func checkDocuments(a doccheckArgs, newClient clientFunc, run *model.Run) (*docc
 			return stop(runBadInput, fmt.Sprintf("지침 파일 %d: 크기 한도(%d바이트)를 넘었다", i+1, maxGuidelineBytes))
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, &placedError{fmt.Sprintf("지침 파일 %d", i+1), err}
 		}
 		files = append(files, data)
 	}
 	guidelines, err := doccheck.ParseGuidelines(files)
 	if err != nil {
-		return stop(runBadInput, err.Error())
+		return stop(runBadInput, err)
 	}
 	run.RuleVersion = doccheck.RuleVersion(rules.Version, files)
 

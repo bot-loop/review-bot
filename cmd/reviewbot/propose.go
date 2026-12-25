@@ -38,7 +38,6 @@ type proposeArgs struct {
 func runPropose(args []string, now time.Time, stderr io.Writer) int {
 	var a proposeArgs
 	fl := flag.NewFlagSet("propose", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	fl.StringVar(&a.week, "week", "", "14일 창의 마지막 ISO 주(2026-W52)")
 	fl.StringVar(&a.records, "records", "", "주간 기록 폴더")
 	fl.StringVar(&a.labels, "labels", "", "라벨 폴더")
@@ -46,7 +45,8 @@ func runPropose(args []string, now time.Time, stderr io.Writer) int {
 	fl.StringVar(&a.eval, "eval", "", "회귀 결과 폴더")
 	fl.StringVar(&a.rules, "rules", "", "규칙 폴더(measure.yaml)")
 	fl.StringVar(&a.out, "out", "", "만들 출력 폴더")
-	if err := fl.Parse(args); err != nil {
+	stderr, ok := parseArgs(fl, args, stderr)
+	if !ok {
 		say(stderr, usage)
 		return exitUsage
 	}
@@ -56,7 +56,7 @@ func runPropose(args []string, now time.Time, stderr io.Writer) int {
 	}
 	week, err := weekly.ParseWeek(a.week)
 	if err != nil {
-		say(stderr, err)
+		say(stderr, "--week:", err)
 		return exitUsage
 	}
 	if ready := week.End().Add(outdatedWindow); now.Before(ready) {
@@ -65,7 +65,7 @@ func runPropose(args []string, now time.Time, stderr io.Writer) int {
 	}
 	files, code, err := propose(a, week)
 	if err != nil {
-		say(stderr, oneLine(err))
+		say(stderr, err)
 		return code
 	}
 	if err := writeDirAtomic(a.out, files); err != nil {
@@ -91,7 +91,7 @@ func propose(a proposeArgs, week weekly.Week) (map[string][]byte, int, error) {
 	}
 	rejected, err := weekly.DecodeRejections(data)
 	if err != nil {
-		return nil, exitInput, fmt.Errorf("%s: %w", filepath.Base(a.rejected), err)
+		return nil, exitInput, fmt.Errorf("--rejected: %w", err)
 	}
 	result, evalName, code, err := latestEval(a.eval)
 	if err != nil {

@@ -54,7 +54,7 @@ type Run struct {
 func Span(r Run) (record.Span, error) {
 	s := attrs(r)
 	if err := errors.Join(append(requiredErrors(s, reviewRequired), s.Validate(external(r.InternalProviders, r.Provider)))...); err != nil {
-		return nil, err
+		return nil, withoutValues(err)
 	}
 	return s, nil
 }
@@ -127,7 +127,7 @@ func ModelRun(r Run, stages ...model.Run) (record.Run, error) {
 	}
 	errs := append(requiredErrors(out.Attrs, reviewRequired), out.Validate(external(r.InternalProviders, providers...)))
 	if err := errors.Join(errs...); err != nil {
-		return none, err
+		return none, withoutValues(err)
 	}
 	return out, nil
 }
@@ -151,7 +151,7 @@ func EvalRun(r Run, caseName string, st model.Run) (record.Run, error) {
 	}
 	errs := append(requiredErrors(out.Attrs, evalRequired), out.Validate(external(r.InternalProviders, st.Provider)))
 	if err := errors.Join(errs...); err != nil {
-		return none, err
+		return none, withoutValues(err)
 	}
 	return out, nil
 }

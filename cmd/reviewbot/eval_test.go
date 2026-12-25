@@ -331,7 +331,7 @@ func TestEvalRejectsKeyAsEnvName(t *testing.T) {
 	}
 	writeFile(t, dir, "b.yaml", strings.Replace(text, evalKeyEnv, "sk-secret-value", 1))
 	got := c.eval(t, "--include-drafts")
-	want := "b.yaml: version(1), name, provider, model, prompt, rules, api_key_env(환경 변수 이름)가 모두 있어야 한다\n"
+	want := "--config 2번째: version(1), name, provider, model, prompt, rules, api_key_env(환경 변수 이름)가 모두 있어야 한다\n"
 	if got.code != exitInput || got.stderr != want {
 		t.Errorf("code=%d stderr=%q, want %q", got.code, got.stderr, want)
 	}

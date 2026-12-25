@@ -237,7 +237,7 @@ func TestRunRecordDefaultOut(t *testing.T) {
 func TestRunRecordProviders(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "spans.jsonl")
 	customer := recordArgs(out, "--data-scope", "customer", "--provider", "local")
-	if code, _, stderr := exec(t, customer...); code != 1 || !strings.Contains(stderr, "local") {
+	if code, _, stderr := exec(t, customer...); code != 1 || !strings.Contains(stderr, "외부 모델 제공자로 보낸 기록") {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
 	assertNoFile(t, out)

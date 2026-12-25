@@ -50,7 +50,6 @@ type verdictsFile struct {
 // 호출이 실패한 지적은 unverified로 남고 종료 코드는 0이다.
 func runVerify(args []string, newClient clientFunc, stderr io.Writer) int {
 	fl := flag.NewFlagSet("verify", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	var a verifyArgs
 	fl.StringVar(&a.contextDir, "context", "", "context 명령의 출력 폴더")
 	fl.StringVar(&a.repoDir, "repo-dir", "", "호출 저장소 clone")
@@ -61,7 +60,8 @@ func runVerify(args []string, newClient clientFunc, stderr io.Writer) int {
 	fl.StringVar(&a.promptPath, "prompt", "", "프롬프트 파일")
 	out := fl.String("out", "", "verdicts.json")
 	runOut := fl.String("run-out", "", "run 파일")
-	if err := fl.Parse(args); err != nil {
+	stderr, ok := parseArgs(fl, args, stderr)
+	if !ok {
 		say(stderr, usage)
 		return exitUsage
 	}
@@ -105,7 +105,7 @@ func runVerify(args []string, newClient clientFunc, stderr io.Writer) int {
 		return exitUsage
 	}
 	if failure != nil {
-		say(stderr, "verify 실패("+failure.reason+"): "+failure.message)
+		say(stderr, "verify 실패("+failure.reason+"):", failure.message)
 		return exitInput
 	}
 	return exitOK
@@ -114,7 +114,7 @@ func runVerify(args []string, newClient clientFunc, stderr io.Writer) int {
 // check는 입력을 읽고 지적을 검증한다. failure는 설정·입력 오류라 다시 돌려도 같은 실패다.
 // err는 종료 코드 2로 끝낼 파일 입출력 오류다.
 func check(a verifyArgs, newClient clientFunc, run *model.Run) (*verdictsFile, *stageFailure, error) {
-	stop := func(reason, message string) (*verdictsFile, *stageFailure, error) {
+	stop := func(reason string, message any) (*verdictsFile, *stageFailure, error) {
 		return nil, &stageFailure{status: statusFailure, reason: reason, message: message}, nil
 	}
 	// badRead는 읽기 실패를 파일 입출력 오류와 해석 불가로 나눈다.
@@ -122,7 +122,7 @@ func check(a verifyArgs, newClient clientFunc, run *model.Run) (*verdictsFile, *
 		if code == exitUsage {
 			return nil, nil, err
 		}
-		return stop(runBadInput, err.Error())
+		return stop(runBadInput, err)
 	}
 
 	prompt, code, err := readLimited(a.promptPath, maxPromptBytes)
@@ -136,7 +136,7 @@ func check(a verifyArgs, newClient clientFunc, run *model.Run) (*verdictsFile, *
 		if errors.As(err, &pathErr) {
 			return nil, nil, err
 		}
-		return stop(runBadInput, err.Error())
+		return stop(runBadInput, err)
 	}
 	run.RuleVersion = rules.Version()
 	limits := rules.Verifier()

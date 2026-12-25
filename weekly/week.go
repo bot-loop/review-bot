@@ -2,6 +2,7 @@
 package weekly
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -13,18 +14,18 @@ var weekRe = regexp.MustCompile(`^([0-9]{4})-W([0-9]{2})$`)
 // Week는 ISO 8601 주다. 경계는 UTC 월요일 00:00이고 시작은 포함, 끝은 제외한다.
 type Week struct{ Year, Num int }
 
-// ParseWeek는 "2026-W52" 꼴을 읽는다. 그 해에 없는 주는 오류다.
+// ParseWeek는 "2026-W52" 꼴을 읽는다. 그 해에 없는 주는 오류다. 오류에 s를 적지 않는다.
 func ParseWeek(s string) (Week, error) {
 	m := weekRe.FindStringSubmatch(s)
 	if m == nil {
-		return Week{}, fmt.Errorf("주는 2026-W52 꼴이어야 한다: %q", s)
+		return Week{}, errors.New("주는 2026-W52 꼴이어야 한다")
 	}
 	// 정규식이 숫자만 통과시켜 Atoi는 실패하지 않는다.
 	year, _ := strconv.Atoi(m[1])
 	num, _ := strconv.Atoi(m[2])
 	w := Week{Year: year, Num: num}
 	if WeekOf(w.Start()) != w {
-		return Week{}, fmt.Errorf("없는 주다: %s", s)
+		return Week{}, errors.New("그 해에 없는 주다")
 	}
 	return w, nil
 }

@@ -66,7 +66,7 @@ type evalArgs struct {
 // runEval은 사례 × 회차 × 설정마다 지적 모델을 한 번 부르고 결과 폴더를 만든다.
 // 모델을 부르기 전에 명령줄, 정답 사례, 설정, 제공자·키를 모두 확인한다.
 func runEval(args []string, newClient clientFunc, stderr io.Writer) int {
-	a, ok := parseEvalArgs(args, stderr)
+	a, stderr, ok := parseEvalArgs(args, stderr)
 	if !ok {
 		return exitUsage
 	}
@@ -101,7 +101,7 @@ func runEval(args []string, newClient clientFunc, stderr io.Writer) int {
 	for i, path := range a.configs {
 		cfg, err := loadEvalConfig(path)
 		if err != nil {
-			return fail(err)
+			return fail(fmt.Errorf("--config %d번째: %w", i+1, err))
 		}
 		cfg.info.Key = []string{"A", "B"}[i]
 		configs[i] = cfg
@@ -141,7 +141,7 @@ func runEval(args []string, newClient clientFunc, stderr io.Writer) int {
 					continue
 				}
 				if err := appendEvalRecord(&records, c, st); err != nil {
-					say(stderr, "실행 기록 검사 실패:", strings.Join(strings.Fields(err.Error()), " "))
+					say(stderr, "실행 기록 검사 실패:", err)
 					return exitInput
 				}
 			}
@@ -167,10 +167,9 @@ func runEval(args []string, newClient clientFunc, stderr io.Writer) int {
 	return exitOK
 }
 
-func parseEvalArgs(args []string, stderr io.Writer) (evalArgs, bool) {
+func parseEvalArgs(args []string, stderr io.Writer) (evalArgs, io.Writer, bool) {
 	var a evalArgs
 	fl := flag.NewFlagSet("eval", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	fl.StringVar(&a.goldset, "goldset", "", "정답 PR 세트 폴더")
 	fl.Func("config", "설정 파일(두 번: 기존, 새것)", func(v string) error {
 		a.configs = append(a.configs, v)
@@ -179,28 +178,29 @@ func parseEvalArgs(args []string, stderr io.Writer) (evalArgs, bool) {
 	fl.IntVar(&a.runs, "runs", 0, "설정마다 반복 횟수(2 이상)")
 	fl.BoolVar(&a.includeDrafts, "include-drafts", false, "사람이 확정하지 않은 사례도 돌린다")
 	fl.StringVar(&a.out, "out", "", "만들 결과 폴더")
-	if err := fl.Parse(args); err != nil {
+	stderr, ok := parseArgs(fl, args, stderr)
+	if !ok {
 		say(stderr, usage)
-		return a, false
+		return a, stderr, false
 	}
 	if fl.NArg() > 0 || a.goldset == "" || len(a.configs) != 2 || a.runs < minEvalRuns || a.out == "" {
 		say(stderr, usage)
-		return a, false
+		return a, stderr, false
 	}
 	// 모델을 다 부른 뒤에 쓰지 못하는 일이 없게 먼저 본다.
 	a.out = filepath.Clean(a.out)
 	if _, err := os.Lstat(a.out); err == nil {
-		say(stderr, fmt.Sprintf("%s: 출력 폴더가 이미 있다", a.out))
-		return a, false
+		say(stderr, "--out: 출력 폴더가 이미 있다")
+		return a, stderr, false
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		say(stderr, err)
-		return a, false
+		return a, stderr, false
 	}
 	if _, err := os.Stat(filepath.Dir(a.out)); err != nil {
-		say(stderr, err)
-		return a, false
+		say(stderr, writeFailure(a.out, err))
+		return a, stderr, false
 	}
-	return a, true
+	return a, stderr, true
 }
 
 // loadEvalConfig는 설정과 그 프롬프트·규칙을 읽는다. 읽기 실패는 *fs.PathError를 감싼다.
@@ -209,20 +209,19 @@ func loadEvalConfig(path string) (evalConfig, error) {
 	var none evalConfig
 	data, _, err := readLimited(path, maxConfigBytes)
 	if err != nil {
-		return none, err
+		return none, &placedError{"설정 파일", err}
 	}
-	name := filepath.Base(path)
 	var doc configDoc
 	if err := yaml.Load(data, &doc, yaml.WithKnownFields()); err != nil {
-		return none, fmt.Errorf("%s: 설정을 해석할 수 없다(모르는 키나 형식 오류)", name)
+		return none, errors.New("설정을 해석할 수 없다(모르는 키나 형식 오류)")
 	}
 	if doc.Version != 1 || doc.Name == "" || doc.Provider == "" || doc.Model == "" || doc.Prompt == "" ||
 		doc.Rules == "" || !envNameRe.MatchString(doc.APIKeyEnv) {
-		return none, fmt.Errorf("%s: version(1), name, provider, model, prompt, rules, api_key_env(환경 변수 이름)가 모두 있어야 한다", name)
+		return none, errors.New("version(1), name, provider, model, prompt, rules, api_key_env(환경 변수 이름)가 모두 있어야 한다")
 	}
 	// name은 eval.md 표의 칸에 들어간다.
 	if strings.ContainsFunc(doc.Name, func(r rune) bool { return r == '|' || unicode.IsControl(r) }) {
-		return none, fmt.Errorf("%s: name에는 |와 제어 문자를 쓰지 않는다", name)
+		return none, errors.New("name에는 |와 제어 문자를 쓰지 않는다")
 	}
 	resolve := func(p string) string {
 		if filepath.IsAbs(p) {
@@ -232,11 +231,11 @@ func loadEvalConfig(path string) (evalConfig, error) {
 	}
 	system, _, err := readLimited(resolve(doc.Prompt), maxPromptBytes)
 	if err != nil {
-		return none, err
+		return none, &placedError{"prompt", err}
 	}
 	rules, err := policy.Load(resolve(doc.Rules))
 	if err != nil {
-		return none, err
+		return none, &placedError{"rules", err}
 	}
 	return evalConfig{
 		info: eval.Config{

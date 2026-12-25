@@ -23,7 +23,6 @@ var followupWindows = map[int]time.Duration{14: score.FollowupWindow, 30: record
 // runFollowup은 머지 뒤 --days일 안의 되돌림·후속 수정 후보를 채점한다.
 func runFollowup(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("score followup", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	var t score.Target
 	var in score.FollowupInput
 	fl.StringVar(&t.Dir, "repo", ".", "git 저장소 경로")
@@ -38,7 +37,8 @@ func runFollowup(args []string, stdout, stderr io.Writer) int {
 	findingsPath := fl.String("findings", "", "validate 결과 JSON(봇 지적)")
 	reviewSHA := fl.String("review-sha", "", "봇이 리뷰한 커밋")
 	outPath := fl.String("out", "", "결과 JSON 파일(없으면 stdout)")
-	if err := fl.Parse(args); err != nil {
+	stderr, ok := parseArgs(fl, args, stderr)
+	if !ok {
 		say(stderr, usage)
 		return exitUsage
 	}

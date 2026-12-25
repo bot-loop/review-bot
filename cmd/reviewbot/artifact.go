@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -108,10 +107,15 @@ func encodeJSON(v any) ([]byte, error) {
 // writeDirAtomic은 같은 상위 폴더의 임시 폴더에 다 쓴 뒤 out으로 rename한다. out이 이미 있으면 실패한다.
 func writeDirAtomic(out string, files map[string][]byte) (err error) {
 	if _, err := os.Lstat(out); err == nil {
-		return fmt.Errorf("%s: 출력 폴더가 이미 있다", out)
+		return errors.New("--out: 출력 폴더가 이미 있다")
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			err = writeFailure(out, err)
+		}
+	}()
 	tmp, err := os.MkdirTemp(filepath.Dir(out), ".reviewbot-*")
 	if err != nil {
 		return err

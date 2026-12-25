@@ -1,7 +1,6 @@
 package score
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -43,24 +42,24 @@ var hunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@
 
 func parseHunks(diff string) ([]hunk, error) {
 	var out []hunk
-	for _, line := range strings.Split(diff, "\n") {
+	for i, line := range strings.Split(diff, "\n") {
 		switch {
 		case strings.HasPrefix(line, "@@"):
 			m := hunkHeader.FindStringSubmatch(line)
 			if m == nil {
-				return nil, fmt.Errorf("hunk 헤더를 읽을 수 없다: %q", line)
+				return nil, fmt.Errorf("git diff %d번째 줄: hunk 헤더를 읽을 수 없다", i+1)
 			}
 			var n [4]int
-			for i, s := range m[1:] {
+			for j, s := range m[1:] {
 				if s == "" {
-					n[i] = 1
+					n[j] = 1
 					continue
 				}
 				v, err := strconv.Atoi(s)
 				if err != nil {
-					return nil, errors.New("hunk 헤더 숫자가 너무 크다")
+					return nil, fmt.Errorf("git diff %d번째 줄: hunk 헤더 숫자가 너무 크다", i+1)
 				}
-				n[i] = v
+				n[j] = v
 			}
 			out = append(out, hunk{oldStart: n[0], oldLen: n[1], newStart: n[2], newLen: n[3]})
 		case len(out) > 0 && strings.HasPrefix(line, "+"):

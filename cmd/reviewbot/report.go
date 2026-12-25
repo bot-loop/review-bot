@@ -18,12 +18,12 @@ const reportUsage = `       reviewbot report --week <주> --records <폴더> --l
 // runReport는 주간 기록과 라벨로 보고 문서를 만든다. 라벨 파일은 없어도 된다.
 func runReport(args []string, now time.Time, stderr io.Writer) int {
 	fl := flag.NewFlagSet("report", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	weekArg := fl.String("week", "", "ISO 주(2026-W52)")
 	recordsDir := fl.String("records", "", "주간 기록 폴더")
 	labelsDir := fl.String("labels", "", "라벨 폴더")
 	outPath := fl.String("out", "", "만들 보고 파일")
-	if err := fl.Parse(args); err != nil {
+	stderr, ok := parseArgs(fl, args, stderr)
+	if !ok {
 		say(stderr, usage)
 		return exitUsage
 	}
@@ -38,12 +38,12 @@ func runReport(args []string, now time.Time, stderr io.Writer) int {
 	}
 	rec, code, err := readRecord(*recordsDir, week)
 	if err != nil {
-		say(stderr, oneLine(err))
+		say(stderr, err)
 		return code
 	}
 	labels, code, err := readWeekLabels(*labelsDir, week, rec)
 	if err != nil {
-		say(stderr, oneLine(err))
+		say(stderr, err)
 		return code
 	}
 	if err := writeFileAtomic(*outPath, []byte(weekly.Tally(rec, labels).Markdown())); err != nil {

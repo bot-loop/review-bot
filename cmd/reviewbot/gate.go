@@ -54,7 +54,6 @@ type apiArtifact struct {
 // runGate는 이 head를 모델에게 다시 보낼지 정한다. 네트워크를 쓰지 않는다.
 func runGate(args []string, stderr io.Writer) int {
 	fl := flag.NewFlagSet("gate", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	history := fl.String("history", "", "record.json과 result.json이 든 폴더")
 	runID := fl.Int64("run-id", 0, "지금 실행의 ID")
 	repoDir := fl.String("repo-dir", "", "호출 저장소 clone")
@@ -63,7 +62,8 @@ func runGate(args []string, stderr io.Writer) int {
 	head := fl.String("head", "", "PR head 커밋")
 	rulesDir := fl.String("rules", "", "규칙 파일 폴더")
 	out := fl.String("out", "", "출력 폴더")
-	if err := fl.Parse(args); err != nil {
+	stderr, ok := parseArgs(fl, args, stderr)
+	if !ok {
 		say(stderr, usage)
 		return exitUsage
 	}
@@ -102,9 +102,9 @@ func runGate(args []string, stderr io.Writer) int {
 	}
 
 	repo := gitRepo(*repoDir)
-	for _, sha := range []string{*base, *head} {
+	for i, sha := range []string{*base, *head} {
 		if _, err := repo.run("cat-file", "-e", sha+"^{commit}"); err != nil {
-			say(stderr, "저장소에 커밋이 없다:", sha)
+			say(stderr, "저장소에 커밋이 없다:", []string{"--base", "--head"}[i])
 			return exitInput
 		}
 	}

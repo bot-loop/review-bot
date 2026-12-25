@@ -52,7 +52,6 @@ func runQuiz(args []string, newClient clientFunc, stdout, stderr io.Writer) int 
 // runQuizGenerate는 모델을 한 번 불러 문항을 만든다. 종료 코드가 2가 아니면 run 파일을 남긴다.
 func runQuizGenerate(args []string, newClient clientFunc, stderr io.Writer) int {
 	fl := flag.NewFlagSet("quiz generate", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	var a quizArgs
 	fl.StringVar(&a.contextDir, "context", "", "context 명령의 출력 폴더")
 	fl.StringVar(&a.repoDir, "repo-dir", "", "호출 저장소 clone")
@@ -62,7 +61,8 @@ func runQuizGenerate(args []string, newClient clientFunc, stderr io.Writer) int 
 	fl.StringVar(&a.promptPath, "prompt", "", "프롬프트 파일")
 	out := fl.String("out", "", "만들 결과 폴더")
 	runOut := fl.String("run-out", "", "run 파일")
-	if err := fl.Parse(args); err != nil {
+	stderr, ok := parseArgs(fl, args, stderr)
+	if !ok {
 		say(stderr, usage)
 		return exitUsage
 	}
@@ -74,7 +74,7 @@ func runQuizGenerate(args []string, newClient clientFunc, stderr io.Writer) int 
 	// 모델을 부른 뒤에 쓰지 못하는 일이 없게 먼저 본다.
 	outDir := filepath.Clean(*out)
 	if _, err := os.Lstat(outDir); err == nil {
-		say(stderr, filepath.Base(outDir)+": 출력 폴더가 이미 있다")
+		say(stderr, "--out: 출력 폴더가 이미 있다")
 		return exitUsage
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		say(stderr, err)
@@ -109,7 +109,7 @@ func runQuizGenerate(args []string, newClient clientFunc, stderr io.Writer) int 
 		return exitUsage
 	}
 	if failure != nil {
-		say(stderr, "quiz generate 실패("+failure.reason+"): "+failure.message)
+		say(stderr, "quiz generate 실패("+failure.reason+"):", failure.message)
 		return exitInput
 	}
 	return exitOK
@@ -118,17 +118,17 @@ func runQuizGenerate(args []string, newClient clientFunc, stderr io.Writer) int 
 // makeQuiz는 입력을 읽고 모델을 부른 뒤 문항을 검사한다. err는 종료 코드 2로 끝낼 파일 입출력 오류다.
 func makeQuiz(a quizArgs, newClient clientFunc, run *model.Run) (quiz.Quiz, *stageFailure, error) {
 	var none quiz.Quiz
-	stop := func(status, reason, message string) (quiz.Quiz, *stageFailure, error) {
+	stop := func(status, reason string, message any) (quiz.Quiz, *stageFailure, error) {
 		return none, &stageFailure{status: status, reason: reason, message: message}, nil
 	}
-	badInput := func(message string) (quiz.Quiz, *stageFailure, error) {
+	badInput := func(message any) (quiz.Quiz, *stageFailure, error) {
 		return stop(statusFailure, runBadInput, message)
 	}
 	badRead := func(code int, err error) (quiz.Quiz, *stageFailure, error) {
 		if code == exitUsage {
 			return none, nil, err
 		}
-		return badInput(err.Error())
+		return badInput(err)
 	}
 
 	prompt, code, err := readLimited(a.promptPath, maxPromptBytes)
@@ -142,7 +142,7 @@ func makeQuiz(a quizArgs, newClient clientFunc, run *model.Run) (quiz.Quiz, *sta
 		if errors.As(err, &pathErr) {
 			return none, nil, err
 		}
-		return badInput(err.Error())
+		return badInput(err)
 	}
 	run.RuleVersion = rules.Version
 
@@ -276,12 +276,12 @@ type quizIssueComment struct {
 // runQuizScore는 작성자의 답을 채점한다. 틀린 답도 종료 코드는 0이다. 머지 상태는 만들지 않는다.
 func runQuizScore(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("quiz score", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	quizPath := fl.String("quiz", "", "quiz generate가 쓴 quiz.json")
 	pullPath := fl.String("pull", "", "PR API 응답")
 	commentsPath := fl.String("comments", "", "이슈 댓글 API 응답(--paginate --slurp)")
 	outPath := fl.String("out", "", "결과 JSON 파일(없으면 stdout)")
-	if err := fl.Parse(args); err != nil {
+	stderr, ok := parseArgs(fl, args, stderr)
+	if !ok {
 		say(stderr, usage)
 		return exitUsage
 	}

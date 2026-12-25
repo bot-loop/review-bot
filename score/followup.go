@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bot-loop/bot-record/record"
+	"github.com/bot-loop/review-bot/internal/jsonfault"
 )
 
 // 머지 뒤 되돌림·후속 수정 Score의 이름. 30일·90일 창은 record.Window30d, record.Window90d다.
@@ -124,7 +125,7 @@ func Pulls(r io.Reader) ([]Pull, error) {
 	}
 	dec := json.NewDecoder(r)
 	if err := dec.Decode(&pages); err != nil {
-		return nil, fmt.Errorf("PR 목록 해석 실패: %w", err)
+		return nil, fmt.Errorf("PR 목록 해석 실패: %w", jsonfault.Describe(dec, err))
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) || pages == nil {
 		return nil, errors.New("PR 목록 해석 실패: 페이지 배열 하나여야 한다(gh api --paginate --slurp)")
@@ -155,7 +156,7 @@ func FollowUps(ctx context.Context, t Target, in FollowupInput, now time.Time, w
 		return none, fmt.Errorf("모르는 창이다: %s", window)
 	}
 	r := repo{ctx: ctx, dir: t.Dir}
-	merge, err := r.commit(t.MergeSHA)
+	merge, err := r.commit("merge-sha", t.MergeSHA)
 	if err != nil {
 		return none, err
 	}
@@ -182,7 +183,7 @@ func FollowUps(ctx context.Context, t Target, in FollowupInput, now time.Time, w
 		return none, err
 	}
 	if len(chain) == 0 || chain[0] != merge {
-		return none, fmt.Errorf("%s의 first-parent 이력에 머지 커밋 %s가 없다", in.Ref, merge)
+		return none, errors.New("ref의 first-parent 이력에 머지 커밋이 없다")
 	}
 
 	w, err := r.follow(before, merge)
@@ -308,11 +309,11 @@ func (r repo) before(sha, merge string) (string, error) {
 	if sha == "" {
 		out, err := r.git("rev-parse", "--verify", "--quiet", merge+"^1")
 		if err != nil {
-			return "", fmt.Errorf("머지 커밋 %s의 부모가 없다: %w", merge, err)
+			return "", fmt.Errorf("머지 커밋의 부모가 없다: %w", err)
 		}
 		return strings.TrimSpace(string(out)), nil
 	}
-	before, err := r.commit(sha)
+	before, err := r.commit("before", sha)
 	if err != nil {
 		return "", err
 	}
@@ -321,7 +322,7 @@ func (r repo) before(sha, merge string) (string, error) {
 		return "", err
 	}
 	if !ok {
-		return "", fmt.Errorf("--before %s는 머지 커밋의 조상이 아니다", before)
+		return "", errors.New("before가 머지 커밋의 조상이 아니다")
 	}
 	return before, nil
 }
@@ -351,14 +352,14 @@ func (r repo) follow(before, merge string) (follower, error) {
 	if err != nil {
 		return w, err
 	}
-	for _, c := range cs {
+	for i, c := range cs {
 		w.changed[c.old], w.changed[c.path] = true, true
 		if c.status == 'D' {
 			continue
 		}
 		added, err := r.addedLines(before, merge, c)
 		if err != nil {
-			return w, fmt.Errorf("%s의 추가 줄 읽기 실패: %w", c.path, err)
+			return w, fmt.Errorf("PR이 바꾼 파일 %d번째의 추가 줄 읽기 실패: %w", i+1, err)
 		}
 		if len(added) > 0 {
 			w.files = append(w.files, &trackedFile{origPath: c.path, path: c.path, lines: added})
@@ -592,10 +593,10 @@ func fixSignal(in FollowupInput, title string, labels []string) bool {
 // 리뷰한 커밋이 저장소에 없는 지적은 자리를 알 수 없으므로 unknown에 id 순서로 담는다.
 func (r repo) findingsAt(items []Item, merge string) (at map[string]span, unknown []string, err error) {
 	at, unknown = map[string]span{}, []string{}
-	for _, it := range items {
+	for i, it := range items {
 		_, s, reason, err := r.sinceReview(it, merge)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s의 자리 찾기 실패: %w", it.ID, err)
+			return nil, nil, fmt.Errorf("지적 %d번째의 자리 찾기 실패: %w", i+1, err)
 		}
 		switch {
 		case reason == ReasonCommitMissing:

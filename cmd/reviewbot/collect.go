@@ -15,7 +15,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/bot-loop/review-bot/policy"
@@ -64,7 +63,6 @@ type issueEvent struct {
 // runCollect는 fetch-week.sh가 받은 파일과 로컬 git으로 주간 기록을 만든다. 네트워크는 쓰지 않는다.
 func runCollect(args []string, now time.Time, stderr io.Writer) int {
 	fl := flag.NewFlagSet("collect", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	var a collectArgs
 	weekArg := fl.String("week", "", "ISO 주(2026-W52)")
 	fl.StringVar(&a.repository, "repository", "", "owner/name")
@@ -73,7 +71,8 @@ func runCollect(args []string, now time.Time, stderr io.Writer) int {
 	fl.StringVar(&a.in, "in", "", "fetch-week.sh 출력 폴더")
 	rulesDir := fl.String("rules", "", "규칙 폴더(measure.yaml)")
 	outPath := fl.String("out", "", "주간 기록 파일")
-	if err := fl.Parse(args); err != nil {
+	stderr, ok := parseArgs(fl, args, stderr)
+	if !ok {
 		say(stderr, usage)
 		return exitUsage
 	}
@@ -100,12 +99,12 @@ func runCollect(args []string, now time.Time, stderr io.Writer) int {
 
 	old, code, err := readOldRecord(*outPath, a.week)
 	if err != nil {
-		say(stderr, oneLine(err))
+		say(stderr, err)
 		return code
 	}
 	rec, code, err := collect(context.Background(), a, old, now)
 	if err != nil {
-		say(stderr, oneLine(err))
+		say(stderr, err)
 		return code
 	}
 	data, err := encodeJSON(rec)
@@ -115,7 +114,7 @@ func runCollect(args []string, now time.Time, stderr io.Writer) int {
 	}
 	// report와 sample이 읽지 못할 기록은 남기지 않는다.
 	if _, err := weekly.DecodeRecord(data, a.week); err != nil {
-		say(stderr, "만든 기록이 검사를 통과하지 못했다:", oneLine(err))
+		say(stderr, "만든 기록이 검사를 통과하지 못했다:", err)
 		return exitInput
 	}
 	if err := writeFileAtomic(*outPath, data); err != nil {
@@ -129,16 +128,13 @@ func runCollect(args []string, now time.Time, stderr io.Writer) int {
 func endedWeek(s string, now time.Time) (weekly.Week, int, error) {
 	week, err := weekly.ParseWeek(s)
 	if err != nil {
-		return week, exitUsage, err
+		return week, exitUsage, fmt.Errorf("--week: %w", err)
 	}
 	if now.Before(week.End()) {
 		return week, exitInput, fmt.Errorf("%s 주가 끝나지 않았다(%s 이후에 실행)", week, week.End().Format(time.RFC3339))
 	}
 	return week, exitOK, nil
 }
-
-// oneLine은 git의 여러 줄 오류를 한 줄로 만든다.
-func oneLine(err error) string { return strings.Join(strings.Fields(err.Error()), " ") }
 
 // readOldRecord는 --out이 이미 있으면 읽어 검사한다. 없으면 빈 기록이다.
 func readOldRecord(path string, week weekly.Week) (weekly.Record, int, error) {
@@ -151,7 +147,7 @@ func readOldRecord(path string, week weekly.Week) (weekly.Record, int, error) {
 	}
 	rec, err := weekly.DecodeRecord(data, week)
 	if err != nil {
-		return weekly.Record{}, exitInput, fmt.Errorf("%s: %w", filepath.Base(path), err)
+		return weekly.Record{}, exitInput, fmt.Errorf("--out: %w", err)
 	}
 	return rec, exitOK, nil
 }
